@@ -11,11 +11,7 @@ permissions:
 jobs:
   test:
     # 스크립트가 macOS 전용(date -j, BSD ps·pgrep, codesign)이라 macOS 러너에서만 돈다
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-14, macos-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
       - name: Versions

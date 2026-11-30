@@ -178,7 +178,7 @@ zsh tests/sessions_test.zsh        # 종료 경로 38개
 | 범위 | 내용 |
 |------|------|
 | 검증하는 것 | 폴더 필터, 키 대조, PID 재사용·폴더 밖·busy·작업 프로세스·승인 뒤 상태 변화·답장 대기 거부, 같은 셸 재실행 감지, 디스패치 짝 맞추기 |
-| CI | GitHub Actions가 macOS 러너(macos-14·최신)에서 두 테스트를 돌립니다 |
+| CI | GitHub Actions가 macOS 러너(`macos-latest`)에서 두 테스트를 돌립니다 |
 | 검증하지 못하는 것 | 실제 Claude Code 세션 종료, tty 번호 재사용(PTY가 필요함), Orca UI 동작 |
 
 종료 경로 테스트는 `/bin/sleep`·`/bin/zsh`를 `claude` 이름으로 복사한 가짜 프로세스만 씁니다. 실제 세션은 건드리지 않습니다.

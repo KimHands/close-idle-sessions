@@ -178,7 +178,7 @@ zsh tests/sessions_test.zsh        # 38 close-path tests
 | Scope | Details |
 |-------|---------|
 | Covered | Folder filter, key matching, refusing PID reuse / outside folder / busy / work process / state change after approval / pending reply, same-shell relaunch detection, dispatch/reply pairing |
-| CI | GitHub Actions runs both suites on macOS runners (macos-14 and latest) |
+| CI | GitHub Actions runs both suites on a macOS runner (`macos-latest`) |
 | Not covered | Closing a real Claude Code session, tty number reuse (needs a PTY), Orca UI behavior |
 
 The close-path tests only use fake processes: `/bin/sleep` and `/bin/zsh` copied under the name `claude`. Real sessions are never touched.
