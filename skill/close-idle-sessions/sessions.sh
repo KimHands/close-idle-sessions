@@ -1,0 +1,149 @@
+#!/bin/zsh
+# 사용법:
+#   sessions.sh list    <폴더>              — 그 폴더(하위 포함)의 Claude 세션 후보와 종료용 키(PID@시작시각@상태갱신시각)를 보여준다
+#   sessions.sh inspect <PID> [...]         — 상태·Recap·마지막 응답·답장 대기 디스패치를 보여준다(읽기 전용)
+#   sessions.sh close   <폴더> <키> [...]   — 신호 직전에 다시 검사하고 SIGTERM으로 정상 종료한 뒤, 같은 셸에서 다시 뜨는지 본다
+# 환경변수: CIS_EXIT_WAIT(기본 10초), CIS_RELAUNCH_WAIT(기본 5초), CIS_HOME(기본 ~)
+
+typeset -gA SHELL_OF EXISTING_SIBLINGS REPORTED
+INSPECT="${0:A:h}/inspect.py"
+
+is_claude() {
+  local comm=$(ps -o comm= -p "$1" 2>/dev/null)
+  [[ ${comm:t} == claude ]]
+}
+
+own_session_pid() {
+  local p=$$
+  while (( p > 1 )); do
+    is_claude $p && { echo $p; return; }
+    p=$(ps -o ppid= -p $p | tr -d ' ')
+  done
+}
+
+parent_of() { ps -o ppid= -p "$1" 2>/dev/null | tr -d ' ' }
+is_alive()  { ps -p "$1" >/dev/null 2>&1 }
+
+start_epoch() {
+  local lstart=$(LC_ALL=C ps -o lstart= -p "$1" 2>/dev/null | xargs)
+  [[ -n $lstart ]] && LC_ALL=C date -j -f "%a %b %d %T %Y" "$lstart" +%s 2>/dev/null
+}
+
+cwd_of() {
+  lsof -a -p "$1" -d cwd -Fn 2>/dev/null | grep '^n' | cut -c2-
+}
+
+is_inside() { [[ "$1" == "$2" || "$1" == "$2"/* ]] }
+
+status_updated_at() { python3 -I "$INSPECT" --updated "$1" 2>/dev/null || echo - }
+
+non_mcp_children() {
+  local c head
+  for c in $(pgrep -P "$1"); do
+    head=$(ps -o command= -p "$c" | awk '{print $1, $2, $3}')
+    [[ ${head:l} == *mcp* || $head == *chrome-native-host* ]] || echo "$c"
+  done
+}
+
+list_sessions() {
+  local root="${1:A}" me=$(own_session_pid) pid
+  echo "키|TTY|시작|위치|CPU%|플래그"
+  for pid in $(pgrep -a -f '^claude'); do
+    local cwd=$(cwd_of $pid)
+    is_inside "$cwd" "$root" || continue
+    local flags=()
+    [[ $pid == $me ]] && flags+=(이-세션)
+    [[ "$cwd" != "$root" ]] && flags+=(서브폴더)
+    [[ -n "$(non_mcp_children $pid)" ]] && flags+=(작업-프로세스-있음)
+    local cpu=$(ps -o %cpu= -p $pid | tr -d ' ')
+    (( ${cpu%.*} >= 5 )) && flags+=(CPU-사용중)
+    echo "$pid@$(start_epoch $pid)@$(status_updated_at $pid)|$(ps -o tty= -p $pid)|$(ps -o lstart= -p $pid)|${cwd#$root}|$cpu|${(j:,:)flags}"
+  done
+}
+
+refusal_reason() {
+  local pid=$1 epoch=$2 root=$3 me=$4
+  is_claude $pid || { echo "claude 프로세스가 아님(이미 종료됐거나 다른 프로그램)"; return; }
+  [[ $(start_epoch $pid) == $epoch ]] || { echo "시작 시각이 달라짐(PID 재사용)"; return; }
+  [[ $pid == $me ]] && { echo "이 세션"; return; }
+  is_inside "$(cwd_of $pid)" "$root" || { echo "폴더 밖 세션"; return; }
+  [[ -n "$(non_mcp_children $pid)" ]] && { echo "작업 프로세스 있음"; return; }
+  echo OK
+}
+
+claude_children_of() {
+  local c
+  [[ -n $1 ]] || return
+  for c in $(pgrep -P "$1"); do is_claude $c && echo $c; done
+}
+
+parse_key() {
+  local parts=("${(@s:@:)1}")
+  (( ${#parts} == 3 )) && [[ ${parts[1]} == <-> && ${parts[2]} == <-> && ${parts[3]} == <-> ]] || return 1
+  KEY_PID=${parts[1]} KEY_EPOCH=${parts[2]} KEY_UPDATED=${parts[3]}
+}
+
+send_term() {
+  local key=$1 root=$2 me=$3 reason shell siblings
+  parse_key "$key" || { echo "$key 건너뜀: 키 형식이 아님(PID@시작시각@상태갱신시각)"; return 1; }
+  local pid=$KEY_PID
+  shell=$(parent_of $pid)
+  siblings="$(claude_children_of $shell | tr '\n' ' ')"
+  reason=$(refusal_reason $pid $KEY_EPOCH $root $me 2>&1)
+  [[ $reason == OK ]] && reason=$(python3 -I "$INSPECT" --gate $pid $KEY_UPDATED 2>&1)
+  [[ $reason == OK ]] || { echo "$pid 건너뜀: ${reason:-검사 실패}"; return 1; }
+  kill -TERM $pid 2>/dev/null || { echo "$pid 신호 실패"; return 1; }
+  SHELL_OF[$pid]=$shell
+  EXISTING_SIBLINGS[$pid]=$siblings
+}
+
+any_alive() {
+  local pid
+  for pid in "$@"; do is_alive $pid && return 0; done
+  return 1
+}
+
+wait_for_exit() {
+  local deadline=$(( SECONDS + ${CIS_EXIT_WAIT:-10} )) pid failed=0
+  while any_alive "$@" && (( SECONDS < deadline )); do sleep 1; done
+  for pid in "$@"; do
+    if is_alive $pid; then echo "$pid 아직 살아있음"; failed=1; else echo "$pid 종료"; fi
+  done
+  return $failed
+}
+
+report_relaunch() {
+  local pid=$1 shell=${SHELL_OF[$1]} c
+  for c in $(claude_children_of $shell); do
+    [[ $c == $pid || -n ${REPORTED[$c]} ]] && continue
+    [[ " ${EXISTING_SIBLINGS[$pid]} " == *" $c "* ]] && continue
+    REPORTED[$c]=1
+    echo "재실행 감지: 닫은 PID=$pid 와 같은 셸($shell)에서 새 PID=$c ($(ps -o command= -p $c | cut -c1-120))"
+  done
+}
+
+watch_relaunch() {
+  local deadline=$(( SECONDS + ${CIS_RELAUNCH_WAIT:-5} )) pid
+  while (( SECONDS < deadline )); do
+    for pid in "$@"; do report_relaunch $pid; done
+    sleep 1
+  done
+}
+
+close_sessions() {
+  local root="${1:A}" me=$(own_session_pid) key failed=0
+  shift
+  for key in "$@"; do send_term "$key" "$root" "$me" || failed=1; done
+  (( ${#SHELL_OF} )) || return 1
+  wait_for_exit ${(k)SHELL_OF} || failed=1
+  watch_relaunch ${(k)SHELL_OF}
+  return $failed
+}
+
+case "$1" in
+  list)    list_sessions "${2:-$PWD}" ;;
+  inspect) shift; python3 -I "${0:A:h}/inspect.py" "$@" ;;
+  close)   shift; [[ -d "$1" ]] || { echo "usage: $0 close <폴더> <PID@시작시각@상태갱신시각>..." >&2; exit 1; }
+           close_sessions "$@" ;;
+  *)       echo "usage: $0 list <dir> | inspect <PID>... | close <dir> <PID@start@updated>..." >&2; exit 1 ;;
+esac
