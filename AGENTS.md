@@ -26,7 +26,10 @@
   - `orca agent launch`, `orca orchestration dispatch|worker-start|send` → Orca 조회 결과나 깨우기 메시지의 `worker_done` 한 건(메시지 하나가 한 건만 푼다).
     명령은 `&&`·`;`·`|`·줄바꿈으로 나눠 판정하고, `--type worker_done`(워커의 완료 보고)·`--help`(따옴표 밖)는 디스패치가 아니다.
   - SendMessage 답장은 `from`/`from-name` 값이 `to`와 **정확히** 같아야 한다.
-  - Orca `ask`의 답장 모양은 아직 실측하지 못했다. 그래서 `ask`를 보낸 세션은 계속 "대기"로 남는다(보수적).
+  - Orca `ask`(2026-11-30 실측: 워커 1개로 ask→reply→worker_done): ask 결과는 `Question msg_… sent.`, 깨우기 메시지는 "You have 1 orchestration message" 알림뿐이고,
+    답은 `check` 결과에 `msg_… status from run:… / Re: Question / <답>`으로 온다(질문 id는 없음). 그래서 조회 결과의 `Re: Question` 한 건이 ask 한 건을 푼다.
+  - Orca 명령은 명령 조각의 **맨 앞**(환경변수 대입·경로 허용)에 있을 때만 센다. 실측 오탐: 이 저장소를 고치던 세션의 heredoc·grep·테스트 문자열 속 `orca …`가 디스패치로 잡혀,
+    실제 `worker-start`의 `worker_done`이 엉뚱한 건을 풀었다.
 - 기록 마지막 줄이 깨졌거나(쓰는 중) 레지스트리가 비정상이면 `제외(판정 불가)`. 기록 파일을 못 찾으면 `확인 필요`.
 - 정한 기본값(사용자 미응답으로 추천안 채택): 요청 시에만 실행 · 후보 표 승인 후 닫기 · 현재 폴더만 · 사용자 결정만 남은 세션은 "확인 필요".
 
@@ -41,11 +44,23 @@
 - 리뷰 판정 기록: 1회차 13건 중 12건 수용·1건(`git status`) 부분 수용(승인 전으로 이동). 2회차 4건 모두 수용
   (레지스트리 읽기 실패 시 거부, 답장 1건=디스패치 1건·상대 이름 정확 일치·`ask`는 `worker_done`으로 안 풀림, 따옴표 안 `--help` 무시, 승인 뒤 상태 변화 거부).
   반영 루프 상한(2회)에 도달했으므로 이후 지적은 사용자가 판정한다.
+- 3회차(2026-11-30, IDE·ask·CI 변경분 새 리뷰) blocker 4건 모두 수용(전부 "닫으면 안 되는 세션을 닫는" 방향):
+  `env`·따옴표 값 대입 뒤의 orca를 놓침 → 실행 래퍼 허용 + 결과 문구(`Question msg_… sent.`·`dispatchId=… taskId=`)로도 디스패치 등록 /
+  `echo '; orca orchestration check ; Re: Question'`가 답장으로 읽힘 → 조회 명령은 따옴표를 지운 뒤 판정, 답장은 `msg_ID 종류 from …` 레코드만 셈 /
+  같은 답장 두 번 조회·사용자가 친 `Re: Question` → 메시지 ID로 중복 제거, 레코드 형식만 인정 /
+  gate가 기록을 훑는 사이 상태가 바뀜 → 훑은 뒤 레지스트리를 다시 읽어 sessionId·entrypoint·status·statusUpdatedAt 비교.
+  알려진 보수적 오탐(남김 쪽): 따옴표 안의 `&&`·`;`로 잘린 조각이 `orca …`로 시작하면 디스패치로 센다. 채팅 모드 깨우기 메시지 형식은 미실측이라 레코드 형식이 아니면 답장으로 안 센다.
+
+## IDE·앱 세션 (2026-11-30)
+- 세션 찾기 = 이름이 `claude`로 시작하는 프로세스 ∪ 레지스트리(`~/.claude/sessions/*.json`)의 PID. 전체 경로로 띄운 세션(IDE 확장 등)도 잡힌다.
+- 레지스트리 `entrypoint`가 `cli`가 아니면 `IDE·앱-세션` 플래그를 붙이고 inspect·gate 모두 거부한다(없으면 거부 = fail-closed).
+  이 컴퓨터에 VS Code·IDE가 없어 종료 신호에 대한 앱 반응을 실측하지 못했기 때문이다. 실측하면 이 제한을 다시 본다.
 
 ## 테스트
-- `python3 -I tests/inspect_test.py`(25개) — 임시 HOME(`CIS_HOME`)에 가짜 레지스트리·jsonl을 만들어 판정을 검사한다.
-- `zsh tests/sessions_test.zsh`(33개) — 가짜 claude(`/bin/sleep`·`/bin/zsh`를 `claude` 이름으로 복사해 ad-hoc 재서명)만 쓴다. 실제 세션은 건드리지 않는다.
+- `python3 -I tests/inspect_test.py`(38개) — 임시 HOME(`CIS_HOME`)에 가짜 레지스트리·jsonl을 만들어 판정을 검사한다.
+- `zsh tests/sessions_test.zsh`(38개) — 가짜 claude(`/bin/sleep`·`/bin/zsh`를 `claude` 이름으로 복사해 ad-hoc 재서명)만 쓴다. 실제 세션은 건드리지 않는다.
 - macOS는 복사한 시스템 바이너리를 재서명 없이 실행하면 SIGKILL(137)로 막는다.
+- CI: `.github/workflows/test.yml`(macOS 러너에서 두 테스트).
 - `CIS_SCRIPT=<경로>`로 다른 스크립트(예: 설치본)를 같은 테스트에 돌릴 수 있다.
 - tty 재사용 상황 자체는 테스트에서 만들 수 없다(PTY 필요). 셸 기준 판정(다른 셸·기존 형제 claude 무시)으로 대신 검증한다.
 

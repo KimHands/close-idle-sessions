@@ -13,6 +13,7 @@
 ![zsh](https://img.shields.io/badge/shell-zsh-4EAA25)
 ![deps](https://img.shields.io/badge/deps-python3_stdlib_only-success)
 ![Claude Code](https://img.shields.io/badge/Claude_Code-skill-8A63D2)
+[![tests](https://github.com/KimHands/close-idle-sessions/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/KimHands/close-idle-sessions/actions/workflows/test.yml)
 ![License](https://img.shields.io/badge/License-MIT-black)
 
 </div>
@@ -90,6 +91,7 @@ Claude가 하는 일은 이렇습니다.
 | 이 세션이 아닌가 | 스킬을 실행한 세션 자신을 닫는 경우 |
 | 폴더 안인가 | 다른 프로젝트의 세션 |
 | 작업 프로세스가 없는가 | 빌드·테스트 같은 자식 프로세스가 도는 세션(MCP 서버는 제외) |
+| 터미널(cli) 세션인가 | IDE·앱 세션(종료 동작 미검증) |
 | 레지스트리가 idle인가 | busy·waiting 세션 |
 | `statusUpdatedAt`이 키와 같은가 | 승인한 뒤 세션이 다시 움직인 경우 |
 | 답장 대기 디스패치가 없는가 | 일을 넘기고 답을 기다리는 세션 |
@@ -113,8 +115,9 @@ Claude가 하는 일은 이렇습니다.
 | 백그라운드 Agent · `run_in_background` Bash · 에이전트로 보낸 SendMessage | 같은 `tool-use-id`의 `<task-notification>` |
 | 다른 세션으로 보낸 SendMessage | 보낸 대상 이름과 `from`/`from-name`이 정확히 같은 `<cross-session-message>` |
 | `orca agent launch` · `orca orchestration dispatch\|worker-start\|send` | Orca 조회 결과나 깨우기 메시지의 `worker_done` 한 건 |
-| `orca orchestration ask` | 풀지 않음(답장 모양을 아직 실측하지 못해 보수적으로 계속 대기) |
+| `orca orchestration ask`(워커가 코디네이터에게 묻기) | Orca 조회(`check` 등) 결과의 답장 한 건(`Re: Question`) |
 
+Orca 명령은 명령 조각의 맨 앞에 있을 때만 셉니다. 코드나 문자열 안에 적힌 `orca …`는 디스패치가 아닙니다.
 대화 기록의 마지막 줄이 쓰는 중이라 깨져 있으면 판정하지 않고 제외합니다.
 
 ---
@@ -130,6 +133,7 @@ close-idle-sessions/
 ├── tests/
 │   ├── sessions_test.zsh   가짜 claude 프로세스로 종료 경로 검사
 │   └── inspect_test.py     가짜 레지스트리·jsonl로 판정 검사
+├── .github/workflows/test.yml  CI(macOS 러너에서 두 테스트 실행)
 └── README.md · README.en.md · LICENSE · AGENTS.md · CLAUDE.md
 ```
 
@@ -143,7 +147,7 @@ close-idle-sessions/
 
 | 명령 | 역할 | 비고 |
 |------|------|------|
-| `sessions.sh list <폴더>` | 폴더 안 세션 목록과 종료용 키 | 키 = `PID@시작시각@상태갱신시각` |
+| `sessions.sh list <폴더>` | 폴더 안 세션 목록과 종료용 키(프로세스 이름 + 세션 레지스트리로 찾음) | 키 = `PID@시작시각@상태갱신시각` |
 | `sessions.sh inspect <PID>…` | 상태·idle 시간·Recap·마지막 응답·답장 대기 디스패치 | 읽기 전용 |
 | `sessions.sh close <폴더> <키>…` | 재검사 후 `kill -TERM`, 종료 확인, 재실행 감시 | 실패나 건너뜀이 있으면 종료 코드 ≠ 0 |
 
@@ -167,13 +171,14 @@ cp -R close-idle-sessions/skill/close-idle-sessions ~/.claude/skills/
 ## 🧪 테스트
 
 ```sh
-python3 -I tests/inspect_test.py   # 판정 25개
-zsh tests/sessions_test.zsh        # 종료 경로 33개
+python3 -I tests/inspect_test.py   # 판정 32개
+zsh tests/sessions_test.zsh        # 종료 경로 38개
 ```
 
 | 범위 | 내용 |
 |------|------|
 | 검증하는 것 | 폴더 필터, 키 대조, PID 재사용·폴더 밖·busy·작업 프로세스·승인 뒤 상태 변화·답장 대기 거부, 같은 셸 재실행 감지, 디스패치 짝 맞추기 |
+| CI | GitHub Actions가 macOS 러너(macos-14·최신)에서 두 테스트를 돌립니다 |
 | 검증하지 못하는 것 | 실제 Claude Code 세션 종료, tty 번호 재사용(PTY가 필요함), Orca UI 동작 |
 
 종료 경로 테스트는 `/bin/sleep`·`/bin/zsh`를 `claude` 이름으로 복사한 가짜 프로세스만 씁니다. 실제 세션은 건드리지 않습니다.
@@ -187,7 +192,7 @@ macOS는 복사한 시스템 바이너리를 SIGKILL로 막기 때문에 테스�
 - 입력 대기(waiting) 세션이나 답장을 기다리는 세션은 닫지 않습니다.
 - 승인 없이 닫지 않습니다. `/loop`이나 예약 작업으로 주기 실행하지 않습니다.
 - **macOS 전용**입니다(`date -j`, BSD `ps`·`pgrep`).
-- VS Code·IDE 확장에서 띄운 세션은 목록에 나오지 않을 수 있습니다. 프로세스 이름이 `claude`로 시작하는 세션만 찾습니다.
+- VS Code·IDE 확장·데스크톱 앱 세션(레지스트리 `entrypoint`가 `cli`가 아님)은 목록에 `IDE·앱-세션`으로 보여 주기만 하고 닫지 않습니다. 앱이 종료 신호에 어떻게 반응하는지 아직 실측하지 못했습니다.
 - 재부팅하거나 `--resume`으로 다시 연 세션은 idle 시간이 처음부터 다시 셉니다.
 - 마지막 검사와 신호 사이의 아주 짧은 틈에 PID가 재사용되는 경우는 막지 못합니다.
 

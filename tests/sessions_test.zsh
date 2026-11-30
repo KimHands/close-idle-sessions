@@ -51,10 +51,10 @@ key_of() {
   echo "$1@$(LC_ALL=C date -j -f "%a %b %d %T %Y" "$lstart" +%s)@$UPDATED"
 }
 
-# 가짜 세션 레지스트리. 기본은 idle·statusUpdatedAt=$UPDATED
+# 가짜 세션 레지스트리. 기본은 idle·statusUpdatedAt=$UPDATED·entrypoint=cli
 register() {
-  local pid=$1 session_status=${2:-idle} updated=${3:-$UPDATED}
-  echo "{\"pid\":$pid,\"sessionId\":\"s-$pid\",\"status\":\"$session_status\",\"statusUpdatedAt\":$updated}" \
+  local pid=$1 session_status=${2:-idle} updated=${3:-$UPDATED} entrypoint=${4:-cli}
+  echo "{\"pid\":$pid,\"sessionId\":\"s-$pid\",\"status\":\"$session_status\",\"statusUpdatedAt\":$updated,\"entrypoint\":\"$entrypoint\"}" \
     > $CIS_HOME/.claude/sessions/$pid.json
 }
 
@@ -230,6 +230,31 @@ test_close_refuses_pending_dispatch() {
   kill $pid
 }
 
+test_list_finds_registered_session_launched_by_full_path() {
+  ( cd $WORK && exec $TMP/bin-sleep/claude 300 ) &
+  local pid=$!; STARTED+=($pid)
+  sleep 0.3
+  OUT=$(zsh $SCRIPT list $WORK)
+  check "list: 전체 경로로 띄운 세션은 레지스트리가 없으면 안 나온다" not_contains "$pid@"
+  register $pid
+  OUT=$(zsh $SCRIPT list $WORK)
+  check "list: 전체 경로로 띄운 세션도 레지스트리에 있으면 나온다" contains "$(key_of $pid)|"
+  kill $pid
+}
+
+test_ide_session_is_flagged_and_not_closed() {
+  ( cd $WORK && exec $TMP/bin-sleep/claude 300 ) &
+  local pid=$!; STARTED+=($pid)
+  sleep 0.3
+  register $pid idle $UPDATED claude-vscode
+  OUT=$(zsh $SCRIPT list $WORK)
+  check "list: cli가 아닌 세션에 IDE·앱-세션 플래그" contains "IDE·앱-세션"
+  run_close $WORK $(key_of $pid)
+  check "close: IDE·앱 세션은 거부" contains "$pid 건너뜀: IDE·앱 세션(entrypoint=claude-vscode"
+  check "close: IDE·앱 세션은 살아 있다" alive $pid
+  kill $pid
+}
+
 test_close_requires_folder() {
   run_close 12345@1@1
   check "close: 폴더 인자가 없으면 거부" failed
@@ -249,6 +274,8 @@ test_close_skips_non_claude_and_bad_keys
 test_close_refuses_missing_registry
 test_close_refuses_status_changed_after_approval
 test_close_refuses_pending_dispatch
+test_list_finds_registered_session_launched_by_full_path
+test_ide_session_is_flagged_and_not_closed
 test_close_requires_folder
 
 echo "---- 통과 $PASS / 실패 $FAIL"

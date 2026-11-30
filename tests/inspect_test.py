@@ -48,6 +48,9 @@ def recap(value):
 
 
 ASYNC = "Async agent launched successfully."
+# 실측한 Orca check 결과의 worker_done 레코드
+WORKER_DONE = ("msg_d1 worker_done from term_w\n  끝\n  완료했습니다.\n"
+               "  payload: taskId=task_t dispatchId=ctx_c outcome=succeeded")
 
 
 class InspectTest(unittest.TestCase):
@@ -60,6 +63,7 @@ class InspectTest(unittest.TestCase):
         session_id = f"session-{pid}"
         registry = registry or {"pid": pid, "sessionId": session_id, "status": status,
                                 "statusUpdatedAt": time.time() * 1000 - idle_ms}
+        registry.setdefault("entrypoint", "cli")
         with open(f"{self.home}/.claude/sessions/{pid}.json", "w") as f:
             json.dump(registry, f)
         if entries is None:
@@ -136,7 +140,7 @@ class InspectTest(unittest.TestCase):
         dispatch = assistant(tool("Bash", "toolu_a", command="orca orchestration dispatch --task t1 --to term_a"))
         check = assistant(tool("Bash", "toolu_c", command="orca orchestration check --run run_1"))
         self.add_session(117, [dispatch, check, result("toolu_c", "no messages")])
-        self.add_session(118, [dispatch, check, result("toolu_c", "type: worker_done subject: 끝")])
+        self.add_session(118, [dispatch, check, result("toolu_c", WORKER_DONE)])
         self.assertTrue(self.verdict(117).startswith("제외(디스패치 후 답장 대기: Orca"))
         self.assertEqual(self.verdict(118), "판단 필요")
 
@@ -192,14 +196,104 @@ class InspectTest(unittest.TestCase):
                                peer_message("worker-ab")])
         self.assertTrue(self.verdict(141).startswith("제외(디스패치 후 답장 대기"))
 
-    def test_worker_done_releases_one_dispatch_and_never_ask(self):
+    def test_worker_done_releases_one_dispatch_but_not_ask(self):
         self.add_session(142, [
             assistant(tool("Bash", "toolu_a", command="orca orchestration ask --question 'q'")),
             assistant(tool("Bash", "toolu_b", command="orca orchestration dispatch --task t1")),
             assistant(tool("Bash", "toolu_c", command="orca orchestration check")),
-            result("toolu_c", "type: worker_done subject: worker_done"),
+            result("toolu_c", WORKER_DONE),
         ])
         self.assertEqual(self.verdict(142), "제외(디스패치 후 답장 대기: Orca: orca orchestration ask --question 'q')")
+
+    # Orca ask 답장 모양(2026-11-30 실측): ask 결과는 "Question msg_… sent.", 깨우기 메시지는 알림뿐,
+    # 답은 check 결과에 "msg_… status from run:… / Re: Question / <답>"으로 온다
+    ASK_SENT = "Question msg_q1 sent.\nNext: End your turn; Orca wakes you with the answer."
+    ASK_WAKE = "\nYou have 1 orchestration message. Run `orca orchestration check --terminal term_w`."
+    ASK_ANSWER = "msg_a1 status from run:run_r\n  Re: Question\n  pong"
+
+    def ask_entries(self, *answers):
+        entries = [assistant(tool("Bash", "toolu_a", command="orca orchestration ask --from term_w --question 'q'")),
+                   result("toolu_a", self.ASK_SENT), user(self.ASK_WAKE),
+                   assistant(tool("Bash", "toolu_c", command="orca orchestration check --terminal term_w"))]
+        return entries + [result("toolu_c", a) for a in answers]
+
+    def test_ask_is_released_by_its_answer_in_check(self):
+        self.add_session(144, self.ask_entries(self.ASK_ANSWER))
+        self.assertEqual(self.verdict(144), "판단 필요")
+
+    def test_ask_waits_when_only_the_wake_up_arrived(self):
+        self.add_session(145, self.ask_entries("no new messages"))
+        self.assertTrue(self.verdict(145).startswith("제외(디스패치 후 답장 대기: Orca: orca orchestration ask"))
+
+    def test_one_answer_releases_only_one_ask(self):
+        entries = [assistant(tool("Bash", "toolu_b", command="orca orchestration ask --question 'q2'"))]
+        self.add_session(146, entries + self.ask_entries(self.ASK_ANSWER))
+        self.assertTrue(self.verdict(146).startswith("제외(디스패치 후 답장 대기: Orca: orca orchestration ask"))
+
+    def test_orca_inside_code_or_strings_is_not_a_dispatch(self):
+        self.add_session(147, [
+            assistant(tool("Bash", "toolu_a", command="python3 - <<'EOF'\ns = 'orca agent launch --prompt x'\nEOF")),
+            assistant(tool("Bash", "toolu_b", command='grep -n "orca orchestration dispatch" notes.md')),
+        ])
+        self.assertEqual(self.verdict(147), "판단 필요")
+
+    def test_orca_after_cd_or_env_or_path_is_a_dispatch(self):
+        for pid, command in [(160, "cd repo && orca agent launch --prompt x"),
+                             (161, "ORCA_X=1 orca orchestration dispatch --task t"),
+                             (162, "/usr/local/bin/orca orchestration worker-start --spec s")]:
+            self.add_session(pid, [assistant(tool("Bash", "toolu_a", command=command))])
+            self.assertTrue(self.verdict(pid).startswith("제외(디스패치 후 답장 대기: Orca"), command)
+
+    def test_non_cli_entrypoint_is_excluded_and_gate_refuses(self):
+        self.add_session(163, [assistant(text("끝"))], registry={**self.gate_registry(163), "entrypoint": "claude-vscode"})
+        self.assertEqual(self.verdict(163), "제외(IDE·앱 세션(entrypoint=claude-vscode, 종료 동작 미검증))")
+        self.assertEqual(self.run_gate(163, 5000), "IDE·앱 세션(entrypoint=claude-vscode, 종료 동작 미검증)")
+
+    def test_registered_lists_pid_and_entrypoint(self):
+        self.add_session(164, None, registry={**self.gate_registry(164), "entrypoint": "sdk-ts"})
+        self.add_session(165, None)
+        with open(f"{self.home}/.claude/sessions/broken.json", "w") as f:
+            f.write("{")
+        env = {**os.environ, "CIS_HOME": self.home}
+        out = subprocess.run([sys.executable, "-I", SCRIPT, "--registered"],
+                             capture_output=True, text=True, env=env, check=True).stdout
+        self.assertEqual(sorted(out.splitlines()), ["164\tsdk-ts", "165\tcli"])
+
+    # Codex 3회차 지적 회귀 테스트
+    def test_env_wrapper_and_quoted_assignment_are_dispatches(self):
+        for pid, command in [(170, "env ORCA_X=1 orca orchestration ask --question q"),
+                             (171, "ORCA_X='a b' orca orchestration ask --question q")]:
+            self.add_session(pid, [assistant(tool("Bash", "toolu_a", command=command))])
+            self.assertTrue(self.verdict(pid).startswith("제외(디스패치 후 답장 대기: Orca"), command)
+
+    def test_ask_found_by_result_text_when_command_shape_is_missed(self):
+        self.add_session(172, [assistant(tool("Bash", "toolu_a", command="bash -c 'orca orchestration ask --question q'")),
+                               result("toolu_a", self.ASK_SENT)])
+        self.assertTrue(self.verdict(172).startswith("제외(디스패치 후 답장 대기: Orca ask(결과 문구로 확인)"))
+
+    def test_worker_start_found_by_result_text(self):
+        self.add_session(173, [assistant(tool("Bash", "toolu_a", command="sh run-worker.sh")),
+                               result("toolu_a", "dispatchId=ctx_1 taskId=task_1 runId=run_1 state=ready")])
+        self.assertTrue(self.verdict(173).startswith("제외(디스패치 후 답장 대기: Orca dispatch(결과 문구로 확인)"))
+
+    def test_echoed_check_with_quoted_semicolons_is_not_a_reply(self):
+        entries = self.ask_entries()[:1] + [
+            assistant(tool("Bash", "toolu_e", command="echo '; orca orchestration check ; Re: Question'")),
+            result("toolu_e", "; orca orchestration check ; Re: Question")]
+        self.add_session(174, entries)
+        self.assertTrue(self.verdict(174).startswith("제외(디스패치 후 답장 대기: Orca: orca orchestration ask"))
+
+    def test_same_answer_read_twice_releases_one_ask(self):
+        entries = [assistant(tool("Bash", "toolu_b", command="orca orchestration ask --question 'q2'"))]
+        entries += self.ask_entries(self.ASK_ANSWER)
+        entries += [assistant(tool("Bash", "toolu_d", command="orca orchestration inbox --terminal term_w")),
+                    result("toolu_d", self.ASK_ANSWER)]
+        self.add_session(175, entries)
+        self.assertTrue(self.verdict(175).startswith("제외(디스패치 후 답장 대기: Orca: orca orchestration ask"))
+
+    def test_user_typing_re_question_does_not_release_ask(self):
+        self.add_session(176, self.ask_entries()[:1] + [user("Re: Question 이건 제가 쓴 말입니다")])
+        self.assertTrue(self.verdict(176).startswith("제외(디스패치 후 답장 대기: Orca: orca orchestration ask"))
 
     def test_help_inside_quotes_is_still_a_dispatch(self):
         self.add_session(143, [assistant(tool("Bash", "toolu_a", command='orca agent launch --prompt "Review --help output"'))])
@@ -213,7 +307,8 @@ class InspectTest(unittest.TestCase):
         return done.stdout.strip()
 
     def gate_registry(self, pid, status="idle", updated=5000):
-        return {"pid": pid, "sessionId": f"session-{pid}", "status": status, "statusUpdatedAt": updated}
+        return {"pid": pid, "sessionId": f"session-{pid}", "status": status, "statusUpdatedAt": updated,
+                "entrypoint": "cli"}
 
     def test_gate_ok_only_when_idle_unchanged_and_nothing_pending(self):
         self.add_session(150, [assistant(text("끝"))], registry=self.gate_registry(150))

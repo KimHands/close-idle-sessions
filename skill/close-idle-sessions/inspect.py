@@ -4,12 +4,15 @@
   python3 -I inspect.py <PID> [...]                 PID마다 판단 재료 한 블록. 판정은 `제외(이유)`·`확인 필요(이유)`·`판단 필요`
   python3 -I inspect.py --updated <PID>             종료 키에 넣을 statusUpdatedAt (없으면 -)
   python3 -I inspect.py --gate <PID> <updatedAt>    종료 직전 검사. 닫아도 되면 정확히 OK, 아니면 거부 이유
+  python3 -I inspect.py --registered                레지스트리에 있는 세션마다 `PID<TAB>entrypoint`
 환경변수: CIS_HOME(기본 ~), CIS_MIN_IDLE_MIN(기본 30)
 
 디스패치는 각각 짝이 되는 답장이 와야 풀린다.
 - 백그라운드 Agent·Bash, 에이전트로 보낸 SendMessage: 같은 tool-use-id의 <task-notification>
 - 다른 세션으로 보낸 SendMessage: 그 세션 이름이 from/from-name에 있는 <cross-session-message>
-- Orca 디스패치(agent launch, orchestration dispatch|worker-start|ask|send): Orca 조회 결과나 깨우기 메시지의 worker_done 한 건
+- Orca 디스패치(agent launch, orchestration dispatch|worker-start|send): Orca 조회 결과나 깨우기 메시지의 worker_done 한 건
+- Orca ask(워커→코디네이터 질문): 조회 결과의 답장 한 건(`Re: Question`, 2026-11-30 실측)
+Orca 답장은 메시지 레코드(`msg_ID 종류 from 보낸이` + 다음 줄 제목) 단위로 세고, 같은 메시지 ID는 한 번만 센다.
 """
 import glob
 import json
@@ -22,10 +25,20 @@ HOME = os.environ.get("CIS_HOME") or os.path.expanduser("~")
 MIN_IDLE_MIN = float(os.environ.get("CIS_MIN_IDLE_MIN", "30"))
 TEXT_LIMIT = 500
 COMMAND_SPLIT = re.compile(r"&&|\|\||;|\n|\|")
-ORCA_DISPATCH = re.compile(r"\borca\s+(agent\s+launch|orchestration\s+(dispatch|worker-start|ask|send))\b")
+# 명령 조각의 맨 앞(환경변수 대입·env 같은 실행 래퍼 뒤)에 있는 orca만 센다. 문자열·코드 속에 적힌 orca는 디스패치가 아니다.
+# 명령 모양을 놓쳐도 결과 문구(ORCA_SENT)로 한 번 더 잡는다.
+ASSIGN = r"\w+=(?:'[^']*'|\"[^\"]*\"|\S*)\s+"
+WRAPPER = r"(?:env|command|exec|nohup|time|sudo|xargs)\s+(?:-\S+\s+)*"
+COMMAND_START = rf"^\s*(?:{ASSIGN}|{WRAPPER})*(?:\S*/)?"
+ORCA_DISPATCH = re.compile(COMMAND_START + r"(?P<cmd>orca\s+(?:agent\s+(?P<launch>launch)|orchestration\s+(?P<verb>dispatch|worker-start|ask|send))\b.*)")
 WORKER_DONE_FLAG = re.compile(r"--type[\s=]+['\"]?worker_done")
+ASK_ANSWER = "Re: Question"
+# 실측한 결과 문구: ask → "Question msg_… sent.", worker-start → "dispatchId=ctx_… taskId=…"
+ORCA_SENT = {"ask": re.compile(r"^Question msg_\w+ sent\.", re.M),
+             "dispatch": re.compile(r"^dispatchId=\S+ taskId=", re.M)}
+MAIL_RECORD = re.compile(r"^\s*(msg_\w+) (\S+) from \S+[^\n]*\n[ \t]+([^\n]*)", re.M)
 HELP_FLAG = re.compile(r"(^|\s)(--help|-h)(\s|$)")
-ORCA_REPLY_READ = re.compile(r"\borca\s+orchestration\s+(check|inbox|worker-show|worker-read)\b")
+ORCA_REPLY_READ = re.compile(COMMAND_START + r"orca\s+orchestration\s+(check|inbox|worker-show|worker-read)\b")
 NOTIFIED_ID = re.compile(r"<tool-use-id>\s*(\S+?)\s*</tool-use-id>")
 CROSS_SESSION = re.compile(r"<cross-session-message\b([^>]*)>")
 TAG_ATTR = re.compile(r'([\w-]+)="([^"]*)"')
@@ -35,6 +48,25 @@ DO_NOT_CLOSE = re.compile(r"닫지\s*(마|말)")
 
 class IncompleteTranscript(Exception):
     pass
+
+
+def registered():
+    for path in sorted(glob.glob(f"{HOME}/.claude/sessions/*.json")):
+        try:
+            with open(path) as f:
+                registry = json.load(f)
+        except (OSError, ValueError):
+            continue
+        pid = registry.get("pid") if isinstance(registry, dict) else None
+        if isinstance(pid, int):
+            yield pid, registry.get("entrypoint") or "-"
+
+
+def non_cli_reason(registry):
+    entrypoint = registry.get("entrypoint")
+    if entrypoint != "cli":
+        return f"IDE·앱 세션(entrypoint={entrypoint or '-'}, 종료 동작 미검증)"
+    return None
 
 
 def load_registry(pid):
@@ -69,6 +101,9 @@ def block_text(block):
     if block.get("type") == "text":
         return block.get("text", "")
     content = block.get("content")
+    if isinstance(content, list):
+        # 목록이면 text 조각을 줄바꿈 그대로 잇는다(json.dumps는 줄바꿈을 \\n으로 바꿔 레코드 파싱을 깨뜨림)
+        return "\n".join(c.get("text", "") if isinstance(c, dict) else str(c) for c in content)
     return content if isinstance(content, str) else json.dumps(content, ensure_ascii=False)
 
 
@@ -77,7 +112,7 @@ def orca_dispatches(command):
         match = ORCA_DISPATCH.search(segment)
         bare = QUOTED.sub("''", segment)
         if match and not WORKER_DONE_FLAG.search(bare) and not HELP_FLAG.search(bare):
-            yield match.group(1).split()[-1], segment[match.start():].strip()[:60]
+            yield match["launch"] or match["verb"], match["cmd"].strip()[:60]
 
 
 class DispatchTracker:
@@ -85,9 +120,11 @@ class DispatchTracker:
         self.waiting = {}          # tool_use_id -> 설명 (task-notification 대기)
         self.waiting_peers = {}    # tool_use_id -> 상대 세션 이름 (cross-session 대기)
         self.waiting_orca = []     # 설명 목록 (worker_done 한 건씩 대기)
-        self.waiting_ask = []      # orca orchestration ask (답장 모양 미확인 → 계속 대기)
+        self.waiting_ask = []      # orca orchestration ask (조회 결과의 Re: Question 한 건씩 대기)
         self.background_candidates = {}
         self.reply_reads = set()
+        self.orca_kinds = {}       # tool_use_id -> 명령 모양으로 이미 센 종류(ask/dispatch)
+        self.seen_mail = set()
 
     def on_tool_use(self, block):
         name, args, tool_id = block.get("name"), block.get("input") or {}, block.get("id")
@@ -99,10 +136,17 @@ class DispatchTracker:
         elif name == "SendMessage":
             self.waiting_peers[tool_id] = str(args.get("to", ""))
         for verb, dispatch in orca_dispatches(command):
-            target = self.waiting_ask if verb == "ask" else self.waiting_orca
-            target.append(f"Orca: {dispatch}")
-        if command and ORCA_REPLY_READ.search(command):
+            kind = "ask" if verb == "ask" else "dispatch"
+            self.orca_list(kind).append(f"Orca: {dispatch}")
+            self.orca_kinds.setdefault(tool_id, set()).add(kind)
+        bare = QUOTED.sub("''", command)
+        if any(ORCA_REPLY_READ.search(part) for part in COMMAND_SPLIT.split(bare)):
             self.reply_reads.add(tool_id)
+        elif name == "Bash":
+            self.orca_kinds.setdefault(tool_id, set())
+
+    def orca_list(self, kind):
+        return self.waiting_ask if kind == "ask" else self.waiting_orca
 
     def on_tool_result(self, block):
         tool_id, text = block.get("tool_use_id"), block_text(block)
@@ -111,16 +155,20 @@ class DispatchTracker:
         if tool_id in self.waiting_peers and "Resuming agent" in text:
             self.waiting[tool_id] = "SendMessage(에이전트)"
             self.waiting_peers.pop(tool_id)
-        if tool_id in self.reply_reads and "worker_done" in text:
-            self.resolve_orca()
+        if tool_id in self.reply_reads:
+            self.resolve_from_mail(text)
+        elif tool_id in self.orca_kinds:
+            for kind, sent in ORCA_SENT.items():
+                if kind not in self.orca_kinds[tool_id] and sent.search(text):
+                    self.orca_list(kind).append(f"Orca {kind}(결과 문구로 확인)")
 
     def on_user_text(self, text):
         for tool_id in NOTIFIED_ID.findall(text):
             self.waiting.pop(tool_id, None)
         for attrs in CROSS_SESSION.findall(text):
             self.resolve_peer(attrs)
-        if "worker_done" in text and "<task-notification>" not in text:
-            self.resolve_orca()
+        if "<task-notification>" not in text:
+            self.resolve_from_mail(text)
 
     def resolve_peer(self, attrs):
         senders = {v for k, v in TAG_ATTR.findall(attrs) if k in ("from", "from-name")}
@@ -129,8 +177,16 @@ class DispatchTracker:
                 del self.waiting_peers[tool_id]
                 return
 
-    def resolve_orca(self):
-        del self.waiting_orca[:1]
+    def resolve_from_mail(self, text):
+        # 메시지 레코드 하나가 한 건만 풀고, 같은 메시지 ID는 다시 세지 않는다
+        for message_id, kind, subject in MAIL_RECORD.findall(text):
+            if message_id in self.seen_mail:
+                continue
+            self.seen_mail.add(message_id)
+            if kind == "worker_done":
+                del self.waiting_orca[:1]
+            elif subject.strip().startswith(ASK_ANSWER):
+                del self.waiting_ask[:1]
 
     def pending(self):
         peers = [f"SendMessage→{p or '?'}" for p in self.waiting_peers.values()]
@@ -180,6 +236,8 @@ def idle_minutes(registry, now_ms):
 
 
 def verdict_of(registry, idle_min, found):
+    if non_cli_reason(registry):
+        return f"제외({non_cli_reason(registry)})"
     if registry.get("status") != "idle":
         return f"제외(상태={registry.get('status')})"
     if idle_min < MIN_IDLE_MIN:
@@ -247,13 +305,24 @@ def updated_at(pid):
 
 def gate_reason(pid, expected_updated):
     registry = load_registry(pid)
+    if non_cli_reason(registry):
+        return non_cli_reason(registry)
     if registry.get("status") != "idle":
         return f"상태={registry.get('status')}"
     if updated_at(pid) != expected_updated or expected_updated == "-":
         return "승인 뒤 세션 상태가 바뀜(다시 목록부터)"
     path = transcript_path(registry["sessionId"])
     pending = scan_transcript(path)["tracker"].pending() if path else []
-    return f"디스패치 후 답장 대기: {', '.join(pending[:3])}" if pending else "OK"
+    if pending:
+        return f"디스패치 후 답장 대기: {', '.join(pending[:3])}"
+    if not same_registry(registry, load_registry(pid)):
+        return "검사 도중 세션 상태가 바뀜(다시 목록부터)"
+    return "OK"
+
+
+def same_registry(before, after):
+    keys = ("sessionId", "entrypoint", "status", "statusUpdatedAt")
+    return all(before.get(k) == after.get(k) for k in keys)
 
 
 def gate(pid, expected_updated):
@@ -270,6 +339,9 @@ def main(args):
         print(updated_at(args[1]))
     elif args[:1] == ["--gate"] and len(args) == 3:
         print(gate(args[1], args[2]))
+    elif args == ["--registered"]:
+        for pid, entrypoint in registered():
+            print(f"{pid}\t{entrypoint}")
     else:
         now_ms = time.time() * 1000
         for pid in args:

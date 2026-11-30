@@ -1,0 +1,26 @@
+name: test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    # 스크립트가 macOS 전용(date -j, BSD ps·pgrep, codesign)이라 macOS 러너에서만 돈다
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-14, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Versions
+        run: sw_vers && zsh --version && python3 --version
+      - name: inspect.py tests
+        run: python3 -I tests/inspect_test.py
+      - name: sessions.sh tests
+        run: zsh tests/sessions_test.zsh

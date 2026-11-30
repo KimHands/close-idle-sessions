@@ -37,6 +37,21 @@ is_inside() { [[ "$1" == "$2" || "$1" == "$2"/* ]] }
 
 status_updated_at() { python3 -I "$INSPECT" --updated "$1" 2>/dev/null || echo - }
 
+# 이름이 claude로 시작하는 프로세스 + 레지스트리에 있는 세션(전체 경로로 띄운 IDE·앱 세션도 잡힘)
+# load_candidates가 CANDIDATES(PID 목록)와 ENTRYPOINT[PID]를 채운다(서브셸에서 부르면 안 됨)
+typeset -gA ENTRYPOINT
+typeset -ga CANDIDATES
+load_candidates() {
+  local pid entrypoint registered=$(python3 -I "$INSPECT" --registered 2>/dev/null)
+  while IFS=$'\t' read -r pid entrypoint; do
+    [[ -n $pid ]] && ENTRYPOINT[$pid]=$entrypoint
+  done <<< "$registered"
+  CANDIDATES=()
+  for pid in $({ pgrep -a -f '^claude'; print -l ${(k)ENTRYPOINT} } | sort -un); do
+    is_claude $pid && CANDIDATES+=($pid)
+  done
+}
+
 non_mcp_children() {
   local c head
   for c in $(pgrep -P "$1"); do
@@ -48,11 +63,13 @@ non_mcp_children() {
 list_sessions() {
   local root="${1:A}" me=$(own_session_pid) pid
   echo "키|TTY|시작|위치|CPU%|플래그"
-  for pid in $(pgrep -a -f '^claude'); do
+  load_candidates
+  for pid in $CANDIDATES; do
     local cwd=$(cwd_of $pid)
     is_inside "$cwd" "$root" || continue
     local flags=()
     [[ $pid == $me ]] && flags+=(이-세션)
+    [[ -n ${ENTRYPOINT[$pid]} && ${ENTRYPOINT[$pid]} != cli ]] && flags+=(IDE·앱-세션)
     [[ "$cwd" != "$root" ]] && flags+=(서브폴더)
     [[ -n "$(non_mcp_children $pid)" ]] && flags+=(작업-프로세스-있음)
     local cpu=$(ps -o %cpu= -p $pid | tr -d ' ')
