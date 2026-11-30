@@ -157,6 +157,8 @@ Environment variables:
 - `CIS_MIN_IDLE_MIN`: minimum idle time before `inspect` considers a session (default 30 min)
 - `CIS_HOME`: home directory override (for tests)
 
+`close` records each session it closes in `~/.claude/close-idle-sessions/closed.log`. If two sessions clean up the same folder at once, the later one sees `이미 종료됨 — <time>에 <session name>(PID n)이 닫음` (already closed — closed by that session at that time).
+
 ---
 
 ## 🚀 Install
@@ -172,7 +174,7 @@ cp -R close-idle-sessions/skill/close-idle-sessions ~/.claude/skills/
 
 ```sh
 python3 -I tests/inspect_test.py   # 32 verdict tests
-zsh tests/sessions_test.zsh        # 38 close-path tests
+zsh tests/sessions_test.zsh        # 48 close-path tests
 ```
 
 | Scope | Details |

@@ -157,6 +157,8 @@ close-idle-sessions/
 - `CIS_MIN_IDLE_MIN`: `inspect`가 판단 대상으로 볼 최소 idle 시간(기본 30분)
 - `CIS_HOME`: 홈 디렉터리 대체(테스트용)
 
+`close`는 닫은 세션을 `~/.claude/close-idle-sessions/closed.log`에 남깁니다. 두 세션이 같은 폴더를 동시에 정리하면, 늦게 닫는 쪽은 `이미 종료됨 — <시각>에 <세션 이름>(PID n)이 닫음`을 보게 됩니다.
+
 ---
 
 ## 🚀 설치
@@ -172,7 +174,7 @@ cp -R close-idle-sessions/skill/close-idle-sessions ~/.claude/skills/
 
 ```sh
 python3 -I tests/inspect_test.py   # 판정 32개
-zsh tests/sessions_test.zsh        # 종료 경로 38개
+zsh tests/sessions_test.zsh        # 종료 경로 48개
 ```
 
 | 범위 | 내용 |

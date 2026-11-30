@@ -194,7 +194,8 @@ test_close_skips_non_claude_and_bad_keys() {
   run_close $WORK $(key_of $plain) "$gone@1@1" "$plain@1"
   check "close: claude가 아닌 PID는 건너뛴다" contains "$plain 건너뜀: claude 프로세스가 아님"
   check "close: claude가 아닌 PID는 죽이지 않는다" alive $plain
-  check "close: 이미 종료된 PID는 건너뛴다" contains "$gone 건너뜀"
+  check "close: 이미 종료된 PID는 기록이 없으면 그렇게 말한다" contains "$gone 건너뜀: 이미 종료됨(닫은 기록 없음"
+  check "close: 살아 있지만 claude가 아니면 PID 재사용 의심" contains "$plain 건너뜀: claude 프로세스가 아님(PID 재사용 의심)"
   check "close: 시작 시각 없는 키는 거부" contains "$plain@1 건너뜀: 키 형식이 아님"
   kill $plain
 }
@@ -255,6 +256,45 @@ test_ide_session_is_flagged_and_not_closed() {
   kill $pid
 }
 
+test_second_close_reports_who_closed_it() {
+  spawn_shell $WORK 'claude 300; :'; local shell=$REPLY
+  local pid=$(claude_under $shell)
+  register $pid
+  local key=$(key_of $pid)
+  run_close $WORK $key
+  check "close: 첫 close는 닫는다" contains "$pid 종료"
+  check "close: 닫은 기록이 로그에 남는다" grep -q "	$pid	${${key#*@}%@*}	" $CIS_HOME/.claude/close-idle-sessions/closed.log
+  run_close $WORK $key
+  check "close: 다시 닫으면 누가 언제 닫았는지 알려 준다" contains "$pid 건너뜀: 이미 종료됨 — "
+  check "close: 그 메시지에 닫은 세션이 나온다" contains "이 닫음"
+}
+
+test_concurrent_closes_signal_once() {
+  spawn_shell $WORK 'claude 300; :'; local shell=$REPLY
+  local pid=$(claude_under $shell)
+  register $pid
+  local key=$(key_of $pid)
+  ( zsh $SCRIPT close $WORK $key > $TMP/close-a.out 2>&1 ) &
+  ( zsh $SCRIPT close $WORK $key > $TMP/close-b.out 2>&1 ) &
+  wait
+  OUT="$(cat $TMP/close-a.out $TMP/close-b.out)"
+  check "close: 동시에 닫아도 한쪽만 신호를 보낸다" [ $(grep -c "^$pid 종료" <<< "$OUT") -eq 1 ]
+  check "close: 다른 쪽은 먼저 닫은 세션을 알려 준다" contains "$pid 건너뜀: 이미 종료됨 — "
+  check "close: 기록은 한 줄만 남는다" [ $(grep -c "	$pid	" $CIS_HOME/.claude/close-idle-sessions/closed.log) -eq 1 ]
+}
+
+test_signaled_but_still_running_is_reported() {
+  spawn_shell $WORK 'claude 300; :'; local shell=$REPLY
+  local pid=$(claude_under $shell)
+  register $pid
+  local key=$(key_of $pid)
+  print -r -- "2026-01-01 00:00:00	$pid	${${key#*@}%@*}	1	other-session" >> $CIS_HOME/.claude/close-idle-sessions/closed.log
+  run_close $WORK $key
+  check "close: 신호 기록이 있는데 살아 있으면 아직 실행 중이라고 알린다" contains "$pid 건너뜀: 이미 종료 신호를 보냄 — 2026-01-01 00:00:00에 other-session(PID 1)이 닫음 — 아직 실행 중"
+  check "close: 다시 신호를 보내지 않는다" alive $pid
+  kill $pid
+}
+
 test_close_requires_folder() {
   run_close 12345@1@1
   check "close: 폴더 인자가 없으면 거부" failed
@@ -276,6 +316,9 @@ test_close_refuses_status_changed_after_approval
 test_close_refuses_pending_dispatch
 test_list_finds_registered_session_launched_by_full_path
 test_ide_session_is_flagged_and_not_closed
+test_second_close_reports_who_closed_it
+test_concurrent_closes_signal_once
+test_signaled_but_still_running_is_reported
 test_close_requires_folder
 
 echo "---- 통과 $PASS / 실패 $FAIL"

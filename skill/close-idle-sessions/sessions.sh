@@ -4,9 +4,14 @@
 #   sessions.sh inspect <PID> [...]         — 상태·Recap·마지막 응답·답장 대기 디스패치를 보여준다(읽기 전용)
 #   sessions.sh close   <폴더> <키> [...]   — 신호 직전에 다시 검사하고 SIGTERM으로 정상 종료한 뒤, 같은 셸에서 다시 뜨는지 본다
 # 환경변수: CIS_EXIT_WAIT(기본 10초), CIS_RELAUNCH_WAIT(기본 5초), CIS_HOME(기본 ~)
+# 닫은 기록: $CIS_HOME/.claude/close-idle-sessions/closed.log (시각·PID·시작시각·닫은 세션 PID·이름, 탭 구분, 최근 1000줄)
 
 typeset -gA SHELL_OF EXISTING_SIBLINGS REPORTED
 INSPECT="${0:A:h}/inspect.py"
+CLOSE_LOG="${CIS_HOME:-$HOME}/.claude/close-idle-sessions/closed.log"
+CLOSE_LOG_KEEP=1000
+LOCK_FILE="$CLOSE_LOG.lock"
+zmodload zsh/system
 
 is_claude() {
   local comm=$(ps -o comm= -p "$1" 2>/dev/null)
@@ -78,9 +83,45 @@ list_sessions() {
   done
 }
 
+session_name() { python3 -I "$INSPECT" --name "$1" 2>/dev/null | tr '\t\r\n' '   ' | sed 's/ *$//' }
+
+# 검사→신호→기록, 그리고 이미 닫힌 PID의 기록 조회를 한 잠금으로 묶는다(동시에 도는 close끼리 순서를 맞춤).
+# 커널 파일 잠금(zsystem flock)이라 잠금을 쥔 프로세스가 죽으면 저절로 풀린다.
+acquire_lock() {
+  mkdir -p "${CLOSE_LOG:h}" 2>/dev/null && : >> "$LOCK_FILE" 2>/dev/null || return 1
+  zsystem flock -t 10 -f LOCK_FD "$LOCK_FILE" 2>/dev/null
+}
+
+release_lock() { [[ -n $LOCK_FD ]] && zsystem flock -u $LOCK_FD; LOCK_FD= }
+
+record_close() {
+  local pid=$1 epoch=$2 me=$3
+  print -r -- "$(date '+%Y-%m-%d %H:%M:%S')"$'\t'"$pid"$'\t'"$epoch"$'\t'"${me:--}"$'\t'"$(session_name $me)" >> "$CLOSE_LOG"
+  if (( $(wc -l < "$CLOSE_LOG") > CLOSE_LOG_KEEP )); then
+    local kept=$(tail -n $CLOSE_LOG_KEEP "$CLOSE_LOG")
+    print -r -- "$kept" > "$CLOSE_LOG"
+  fi
+}
+
+# 이 스크립트가 같은 PID·시작시각에 이미 신호를 보낸 기록이 있으면 누가 언제 닫았는지 한 줄로 출력한다
+close_record() {
+  local when closed_pid closed_epoch closer name
+  local hit=$(awk -F'\t' -v p="$1" -v e="$2" '$2 == p && $3 == e' "$CLOSE_LOG" 2>/dev/null | tail -n 1)
+  [[ -n $hit ]] || return 1
+  IFS=$'\t' read -r when closed_pid closed_epoch closer name <<< "$hit"
+  echo "이미 종료됨 — ${when}에 ${name:--}(PID ${closer:--})이 닫음"
+}
+
 refusal_reason() {
   local pid=$1 epoch=$2 root=$3 me=$4
-  is_claude $pid || { echo "claude 프로세스가 아님(이미 종료됐거나 다른 프로그램)"; return; }
+  # 다른 close가 먼저 신호를 보냈으면, 아직 종료 중이라 살아 있어도 다시 보내지 않는다
+  local record
+  if record=$(close_record $pid $epoch); then
+    [[ $(start_epoch $pid) == $epoch ]] && record="${record/이미 종료됨/이미 종료 신호를 보냄} — 아직 실행 중(SIGTERM에 반응하지 않았을 수 있음)"
+    echo "$record"; return
+  fi
+  is_alive $pid || { echo "이미 종료됨(닫은 기록 없음: 사용자가 닫았거나 스스로 종료)"; return; }
+  is_claude $pid || { echo "claude 프로세스가 아님(PID 재사용 의심)"; return; }
   [[ $(start_epoch $pid) == $epoch ]] || { echo "시작 시각이 달라짐(PID 재사용)"; return; }
   [[ $pid == $me ]] && { echo "이 세션"; return; }
   is_inside "$(cwd_of $pid)" "$root" || { echo "폴더 밖 세션"; return; }
@@ -101,6 +142,14 @@ parse_key() {
 }
 
 send_term() {
+  acquire_lock || { echo "$1 건너뜀: 닫은 기록 잠금을 얻지 못함(10초, 다른 close가 도는 중)"; return 1; }
+  send_term_locked "$@"
+  local result=$?
+  release_lock
+  return $result
+}
+
+send_term_locked() {
   local key=$1 root=$2 me=$3 reason shell siblings
   parse_key "$key" || { echo "$key 건너뜀: 키 형식이 아님(PID@시작시각@상태갱신시각)"; return 1; }
   local pid=$KEY_PID
@@ -110,6 +159,7 @@ send_term() {
   [[ $reason == OK ]] && reason=$(python3 -I "$INSPECT" --gate $pid $KEY_UPDATED 2>&1)
   [[ $reason == OK ]] || { echo "$pid 건너뜀: ${reason:-검사 실패}"; return 1; }
   kill -TERM $pid 2>/dev/null || { echo "$pid 신호 실패"; return 1; }
+  record_close $pid $KEY_EPOCH $me
   SHELL_OF[$pid]=$shell
   EXISTING_SIBLINGS[$pid]=$siblings
 }

@@ -4,6 +4,7 @@
   python3 -I inspect.py <PID> [...]                 PID마다 판단 재료 한 블록. 판정은 `제외(이유)`·`확인 필요(이유)`·`판단 필요`
   python3 -I inspect.py --updated <PID>             종료 키에 넣을 statusUpdatedAt (없으면 -)
   python3 -I inspect.py --gate <PID> <updatedAt>    종료 직전 검사. 닫아도 되면 정확히 OK, 아니면 거부 이유
+  python3 -I inspect.py --name <PID>                세션 이름(레지스트리 name, 없으면 -)
   python3 -I inspect.py --registered                레지스트리에 있는 세션마다 `PID<TAB>entrypoint`
 환경변수: CIS_HOME(기본 ~), CIS_MIN_IDLE_MIN(기본 30)
 
@@ -303,6 +304,14 @@ def updated_at(pid):
     return str(int(value)) if isinstance(value, (int, float)) else "-"
 
 
+def session_name(pid):
+    try:
+        name = load_registry(pid).get("name")
+    except (OSError, ValueError, AttributeError):
+        return "-"
+    return name if isinstance(name, str) and name else "-"
+
+
 def gate_reason(pid, expected_updated):
     registry = load_registry(pid)
     if non_cli_reason(registry):
@@ -339,6 +348,8 @@ def main(args):
         print(updated_at(args[1]))
     elif args[:1] == ["--gate"] and len(args) == 3:
         print(gate(args[1], args[2]))
+    elif args[:1] == ["--name"] and len(args) == 2:
+        print(session_name(args[1]))
     elif args == ["--registered"]:
         for pid, entrypoint in registered():
             print(f"{pid}\t{entrypoint}")
