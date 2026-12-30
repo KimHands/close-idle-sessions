@@ -144,9 +144,14 @@ class InspectTest(unittest.TestCase):
         self.assertTrue(self.verdict(117).startswith("제외(디스패치 후 답장 대기: Orca"))
         self.assertEqual(self.verdict(118), "판단 필요")
 
-    def test_orca_agent_launch_without_reply_is_excluded(self):
+    def test_orca_agent_launch_is_a_handoff_that_expects_no_reply(self):
         self.add_session(119, [assistant(tool("Bash", "toolu_a", command="orca agent launch --prompt '조사'"))])
-        self.assertTrue(self.verdict(119).startswith("제외(디스패치 후 답장 대기: Orca"))
+        self.assertEqual(self.verdict(119), "판단 필요")
+
+    def test_launch_does_not_hide_a_chained_dispatch(self):
+        chained = "orca agent launch --prompt x && orca orchestration dispatch --task t2 --to term_b"
+        self.add_session(123, [assistant(tool("Bash", "toolu_a", command=chained))])
+        self.assertTrue(self.verdict(123).startswith("제외(디스패치 후 답장 대기: Orca"))
 
     def test_worker_done_report_alone_is_not_a_dispatch(self):
         report = tool("Bash", "toolu_a", command="orca orchestration send --from term_a --type worker_done --subject 끝")
@@ -238,7 +243,7 @@ class InspectTest(unittest.TestCase):
         self.assertEqual(self.verdict(147), "판단 필요")
 
     def test_orca_after_cd_or_env_or_path_is_a_dispatch(self):
-        for pid, command in [(160, "cd repo && orca agent launch --prompt x"),
+        for pid, command in [(160, "cd repo && orca orchestration worker-start --spec s"),
                              (161, "ORCA_X=1 orca orchestration dispatch --task t"),
                              (162, "/usr/local/bin/orca orchestration worker-start --spec s")]:
             self.add_session(pid, [assistant(tool("Bash", "toolu_a", command=command))])
@@ -296,7 +301,7 @@ class InspectTest(unittest.TestCase):
         self.assertTrue(self.verdict(176).startswith("제외(디스패치 후 답장 대기: Orca: orca orchestration ask"))
 
     def test_help_inside_quotes_is_still_a_dispatch(self):
-        self.add_session(143, [assistant(tool("Bash", "toolu_a", command='orca agent launch --prompt "Review --help output"'))])
+        self.add_session(143, [assistant(tool("Bash", "toolu_a", command='orca orchestration send --type dispatch --body "Review --help output"'))])
         self.assertTrue(self.verdict(143).startswith("제외(디스패치 후 답장 대기: Orca"))
 
     # 종료 직전 검사(--gate)
@@ -317,7 +322,7 @@ class InspectTest(unittest.TestCase):
 
     def test_gate_refuses_busy_missing_and_pending(self):
         self.add_session(151, [], registry=self.gate_registry(151, status="busy"))
-        self.add_session(152, [assistant(tool("Bash", "toolu_a", command="orca agent launch --prompt x"))],
+        self.add_session(152, [assistant(tool("Bash", "toolu_a", command="orca orchestration dispatch --task t1 --to term_a"))],
                          registry=self.gate_registry(152))
         self.assertEqual(self.run_gate(151, 5000), "상태=busy")
         self.assertEqual(self.run_gate(999, 5000), "세션 레지스트리 없음")

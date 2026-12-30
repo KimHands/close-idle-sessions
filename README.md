@@ -114,7 +114,7 @@ Claude가 하는 일은 이렇습니다.
 |---------|-------------|
 | 백그라운드 Agent · `run_in_background` Bash · 에이전트로 보낸 SendMessage | 같은 `tool-use-id`의 `<task-notification>` |
 | 다른 세션으로 보낸 SendMessage | 보낸 대상 이름과 `from`/`from-name`이 정확히 같은 `<cross-session-message>` |
-| `orca agent launch` · `orca orchestration dispatch\|worker-start\|send` | Orca 조회 결과나 깨우기 메시지의 `worker_done` 한 건 |
+| `orca orchestration dispatch\|worker-start\|send` | Orca 조회 결과나 깨우기 메시지의 `worker_done` 한 건 |
 | `orca orchestration ask`(워커가 코디네이터에게 묻기) | Orca 조회(`check` 등) 결과의 답장 한 건(`Re: Question`) |
 
 Orca 명령은 명령 조각의 맨 앞에 있을 때만 셉니다. 코드나 문자열 안에 적힌 `orca …`는 디스패치가 아닙니다.
@@ -173,7 +173,7 @@ cp -R close-idle-sessions/skill/close-idle-sessions ~/.claude/skills/
 ## 🧪 테스트
 
 ```sh
-python3 -I tests/inspect_test.py   # 판정 32개
+python3 -I tests/inspect_test.py   # 판정 39개
 zsh tests/sessions_test.zsh        # 종료 경로 48개
 ```
 

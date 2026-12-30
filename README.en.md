@@ -114,7 +114,7 @@ Each dispatch is released only by **its own matching reply**. One reply never re
 |---------------|---------------|
 | Background Agent · `run_in_background` Bash · SendMessage to an agent | A `<task-notification>` with the same `tool-use-id` |
 | SendMessage to another session | A `<cross-session-message>` whose `from`/`from-name` exactly equals the target name |
-| `orca agent launch` · `orca orchestration dispatch\|worker-start\|send` | One `worker_done` in an Orca query result or wake-up message |
+| `orca orchestration dispatch\|worker-start\|send` | One `worker_done` in an Orca query result or wake-up message |
 | `orca orchestration ask` (a worker asking its coordinator) | One answer (`Re: Question`) in an Orca query result such as `check` |
 
 Orca commands count only at the start of a command segment. An `orca …` written inside code or a string is not a dispatch.
@@ -173,7 +173,7 @@ cp -R close-idle-sessions/skill/close-idle-sessions ~/.claude/skills/
 ## 🧪 Tests
 
 ```sh
-python3 -I tests/inspect_test.py   # 32 verdict tests
+python3 -I tests/inspect_test.py   # 39 verdict tests
 zsh tests/sessions_test.zsh        # 48 close-path tests
 ```
 

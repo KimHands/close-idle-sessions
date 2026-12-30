@@ -23,7 +23,8 @@
 - 디스패치는 **각각 짝이 되는 답장**이 와야 풀린다(하나의 답장이 다른 디스패치를 풀지 않음).
   - 백그라운드 Agent(`Async agent launched`)·`run_in_background` Bash·에이전트로 보낸 SendMessage → 같은 `tool-use-id`의 `<task-notification>`
   - 다른 세션으로 보낸 SendMessage → 그 이름이 from/from-name에 있는 `<cross-session-message`
-  - `orca agent launch`, `orca orchestration dispatch|worker-start|send` → Orca 조회 결과나 깨우기 메시지의 `worker_done` 한 건(메시지 하나가 한 건만 푼다).
+  - `orca orchestration dispatch|worker-start|send` → Orca 조회 결과나 깨우기 메시지의 `worker_done` 한 건(메시지 하나가 한 건만 푼다).
+    `orca agent launch`는 답장이 없는 맡기기라 세지 않는다(Orca 안내: 넘기면 끝이고 기다리지 않는다). 세면 허브처럼 일을 넘기기만 하는 세션이 영영 닫히지 않는다.
     명령은 `&&`·`;`·`|`·줄바꿈으로 나눠 판정하고, `--type worker_done`(워커의 완료 보고)·`--help`(따옴표 밖)는 디스패치가 아니다.
   - SendMessage 답장은 `from`/`from-name` 값이 `to`와 **정확히** 같아야 한다.
   - Orca `ask`(2026-11-30 실측: 워커 1개로 ask→reply→worker_done): ask 결과는 `Question msg_… sent.`, 깨우기 메시지는 "You have 1 orchestration message" 알림뿐이고,
@@ -68,7 +69,7 @@
   이 컴퓨터에 VS Code·IDE가 없어 종료 신호에 대한 앱 반응을 실측하지 못했기 때문이다. 실측하면 이 제한을 다시 본다.
 
 ## 테스트
-- `python3 -I tests/inspect_test.py`(38개) — 임시 HOME(`CIS_HOME`)에 가짜 레지스트리·jsonl을 만들어 판정을 검사한다.
+- `python3 -I tests/inspect_test.py`(39개) — 임시 HOME(`CIS_HOME`)에 가짜 레지스트리·jsonl을 만들어 판정을 검사한다.
 - `zsh tests/sessions_test.zsh`(48개) — 가짜 claude(`/bin/sleep`·`/bin/zsh`를 `claude` 이름으로 복사해 ad-hoc 재서명)만 쓴다. 실제 세션은 건드리지 않는다.
 - macOS는 복사한 시스템 바이너리를 재서명 없이 실행하면 SIGKILL(137)로 막는다.
 - CI: `.github/workflows/test.yml`(macOS 러너에서 두 테스트).

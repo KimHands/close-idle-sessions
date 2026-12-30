@@ -61,7 +61,7 @@ register() {
 # 가짜 대화 기록: 답장 없는 Orca 디스패치 하나
 write_pending_dispatch() {
   mkdir -p $CIS_HOME/.claude/projects/-fake
-  echo '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"orca agent launch --prompt x"}}]}}' \
+  echo '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"orca orchestration dispatch --task t1 --to term_a"}}]}}' \
     > $CIS_HOME/.claude/projects/-fake/s-$1.jsonl
 }
 

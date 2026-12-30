@@ -11,7 +11,8 @@
 디스패치는 각각 짝이 되는 답장이 와야 풀린다.
 - 백그라운드 Agent·Bash, 에이전트로 보낸 SendMessage: 같은 tool-use-id의 <task-notification>
 - 다른 세션으로 보낸 SendMessage: 그 세션 이름이 from/from-name에 있는 <cross-session-message>
-- Orca 디스패치(agent launch, orchestration dispatch|worker-start|send): Orca 조회 결과나 깨우기 메시지의 worker_done 한 건
+- Orca 디스패치(orchestration dispatch|worker-start|send): Orca 조회 결과나 깨우기 메시지의 worker_done 한 건
+- orca agent launch는 답장이 없는 맡기기라 세지 않는다. 결과를 기다리는지는 Recap과 마지막 응답으로 판단한다
 - Orca ask(워커→코디네이터 질문): 조회 결과의 답장 한 건(`Re: Question`, 2026-11-30 실측)
 Orca 답장은 메시지 레코드(`msg_ID 종류 from 보낸이` + 다음 줄 제목) 단위로 세고, 같은 메시지 ID는 한 번만 센다.
 """
@@ -31,7 +32,7 @@ COMMAND_SPLIT = re.compile(r"&&|\|\||;|\n|\|")
 ASSIGN = r"\w+=(?:'[^']*'|\"[^\"]*\"|\S*)\s+"
 WRAPPER = r"(?:env|command|exec|nohup|time|sudo|xargs)\s+(?:-\S+\s+)*"
 COMMAND_START = rf"^\s*(?:{ASSIGN}|{WRAPPER})*(?:\S*/)?"
-ORCA_DISPATCH = re.compile(COMMAND_START + r"(?P<cmd>orca\s+(?:agent\s+(?P<launch>launch)|orchestration\s+(?P<verb>dispatch|worker-start|ask|send))\b.*)")
+ORCA_DISPATCH = re.compile(COMMAND_START + r"(?P<cmd>orca\s+orchestration\s+(?P<verb>dispatch|worker-start|ask|send)\b.*)")
 WORKER_DONE_FLAG = re.compile(r"--type[\s=]+['\"]?worker_done")
 ASK_ANSWER = "Re: Question"
 # 실측한 결과 문구: ask → "Question msg_… sent.", worker-start → "dispatchId=ctx_… taskId=…"
@@ -113,7 +114,7 @@ def orca_dispatches(command):
         match = ORCA_DISPATCH.search(segment)
         bare = QUOTED.sub("''", segment)
         if match and not WORKER_DONE_FLAG.search(bare) and not HELP_FLAG.search(bare):
-            yield match["launch"] or match["verb"], match["cmd"].strip()[:60]
+            yield match["verb"], match["cmd"].strip()[:60]
 
 
 class DispatchTracker:
