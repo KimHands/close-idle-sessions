@@ -1,217 +1,334 @@
-<!-- 한국어: [README.md](README.md) | English: this file -->
-
 <div align="center">
 
-# 💤 close-idle-sessions
+# close-idle-sessions
 
-**A Claude Code skill that closes idle Claude Code sessions without losing their memory**
+**A Claude Code skill that closes idle sessions without losing the conversation**
 
-*Closing the tab lets the sidebar reopen the session, and `kill -9` can corrupt the transcript.*
-*This skill reads each session's Recap to judge whether the work is done, then closes only the sessions you approve, with a graceful termination signal.*
+It reads each session's *Recap* (conversation summary), shows you a table of what looks finished,
+and closes only the sessions you approve, with a normal exit signal.
 
+[![test](https://github.com/KimHands/close-idle-sessions/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/KimHands/close-idle-sessions/actions/workflows/test.yml)
+![Claude Code](https://img.shields.io/badge/Claude_Code-Skill-D97757?logo=anthropic&logoColor=white)
 ![macOS](https://img.shields.io/badge/macOS-only-000000?logo=apple&logoColor=white)
-![zsh](https://img.shields.io/badge/shell-zsh-4EAA25)
-![deps](https://img.shields.io/badge/deps-python3_stdlib_only-success)
-![Claude Code](https://img.shields.io/badge/Claude_Code-skill-8A63D2)
-[![tests](https://github.com/KimHands/close-idle-sessions/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/KimHands/close-idle-sessions/actions/workflows/test.yml)
+![zsh](https://img.shields.io/badge/Shell-zsh-4EAA25)
+![Python](https://img.shields.io/badge/Python_3-stdlib_only-3776AB?logo=python&logoColor=white)
 ![License](https://img.shields.io/badge/License-MIT-black)
+
+Personal project · solo developer
+
+[한국어](README.md) · English
 
 </div>
 
-> **Scope** — close-idle-sessions only touches sessions in **the current folder (including subfolders)**.
-> It does not delete sessions. The transcript (jsonl) and memory stay, so you can reopen any of them with `claude --resume`.
-> Nothing is closed without your approval.
+> [!IMPORTANT]
+> **The skill never closes a session without your approval.**
+> The skill only looks at sessions in the current folder and its subfolders, and never deletes conversation history or memory. You can reopen a closed session with `claude --resume`.
+> It closes macOS terminal sessions only. IDE and desktop app sessions are listed but never closed.
+
+The skill's instructions and output are in Korean.
 
 ---
 
-## ✨ Features
+## Contents
 
-- **Graceful close** — sends `kill -TERM` so Claude exits on its own. The transcript and memory are kept intact.
-- **Recap-based judgment** — reads each session's Recap (conversation summary) and last reply, and sorts it into "close candidate / needs confirmation / keep".
-- **Protects sessions waiting for replies** — a session that handed work to another session, an Orca worker or a background task, expects a reply and hasn't received it yet is never closed.
-- **Re-check right before closing** — if a session's state changed even once after you approved it, it is not closed.
-- **Relaunch detection** — reports a new claude that appears in the closed session's parent shell. A relaunched session is never closed automatically.
-- **Scripts are deterministic, the model judges** — process checks, key matching and dispatch/reply pairing are done by scripts; reading the Recap and deciding is done by the model.
+- [Background](#background)
+- [How it works in use](#how-it-works-in-use)
+- [How sessions are judged](#how-sessions-are-judged)
+- [Features](#features)
+- [Safety and privacy](#safety-and-privacy)
+- [Architecture](#architecture)
+- [Installation](#installation)
+- [Usage](#usage)
+- [Tests](#tests)
+- [Project structure](#project-structure)
+- [Principles](#principles)
+- [Documents](#documents)
+- [License](#license)
 
 ---
 
-## 💬 Usage
+## Background
 
-After installing, just ask in a Claude Code conversation and the skill activates. The trigger phrases in `SKILL.md` are Korean, for example:
+When you run Claude Code in several terminal tabs, finished sessions pile up. Before closing one, you have to open its tab and check whether the work is really done or whether it is still waiting for an answer. close-idle-sessions does that check for you and then asks what to close.
+
+| Problem | Approach |
+|---------|----------|
+| You have to open every tab to see which sessions are finished | Reads the Recap and last reply, then sorts sessions into **close · ask · keep** |
+| Killing a process by force can corrupt its history | Sends a **normal exit signal** instead of `kill -9`, so Claude shuts itself down |
+| In the terminal app [Orca](https://github.com/stablyai/orca), a closed tab comes back when you click it in the sidebar | Ends the **process**, not the tab, and checks that it does not start again in the same shell |
+| Closing a session that is waiting for another session's reply leaves the reply with nowhere to go | **Matches handed-over tasks with replies one by one** and leaves out sessions still waiting |
+| A session can start working again while you are deciding | **Checks again** right before the signal and skips the session if its state changed even once |
+
+---
+
+## How it works in use
+
+<div align="center">
+  <img src="docs/screenshots/01-close-flow.gif" width="860" alt="The user asks to tidy up sessions, the skill reads five sessions and shows an approval table, and after the user approves only the close candidates it closes one session" />
+</div>
+
+**① Request** — Say "tidy up the sessions here". The skill reads the list and state of the sessions in the current folder. This step is read-only.
+
+**② Judgement** — The script first rules out sessions that must not be closed, such as those waiting for a reply. Claude reads the Recap and last reply of the rest and sorts them.
+
+**③ Approval table** — The skill shows the table and stops. This is the table from the recording, translated and without the key column.
+
+| Verdict | Location | Idle | Recap | Reason |
+|---------|----------|------|-------|--------|
+| **Close** | root | 95 min | Fixed the login error and committed | Nothing left to do |
+| **Ask** (suggests closing) | `/docs` | 75 min | Reorganized the table of contents and saved it | Nothing left, but it runs in a subfolder |
+| **Ask** (suggests keeping) | root | 52 min | Drafted two checkout screen designs | Waiting for a choice between option 1 (one page) and option 2 (step by step) |
+| **Keep** | root | 130 min | Handed an accessibility survey to another session | Will use the result to decide what to fix. Could not confirm whether the result is in |
+| **Keep** | root | 40 min | Asked the reviewer session for a review | Waiting for the reply |
+
+**④ Close and report** — Only approved sessions are checked once more and closed. The skill then reports the result and how to reopen them. In the recording the answer was "close only the close candidates", so one session was closed. The session it suggested closing was still marked "ask", so it was left alone.
+
+> The recording redraws a real run of the skill in terminal style, using five fake sessions. Command paths, keys, long output and some steps are shortened. No real sessions or private conversations were used.
+
+---
+
+## How sessions are judged
+
+The only question is "is there anything left to do in this session?"
+
+| Verdict | Applies to | Example of a last reply |
+|---------|-----------|-------------------------|
+| **Close** | The work is done, and nothing is left or only something you do outside the session | "You can send the email yourself" |
+| **Ask** | The work is done but the session waits for your decision. Sessions whose handed-over result is already in, sessions in subfolders and sessions whose history cannot be found also go here | "Please decide whether to add it" |
+| **Keep** | Still in progress, or it will pick up the result of a task it handed over. Sessions whose last reply contains the Korean for "don't close" ("닫지 마") and unclear cases also go here | "I'll decide once the result is in" |
+
+These sessions are left out without judging them.
+
+- The session running the skill
+- Sessions that are busy or waiting for input, and sessions idle for less than 30 minutes
+- Sessions that handed a task to another session or a background job and have not received the reply
+- Sessions with a child process such as a build or test, or that use 5% CPU or more
+- IDE and desktop app sessions, sessions without a state file, and sessions whose history is broken and cannot be read
+
+If the Recap is missing or older than the last reply, the last reply decides. The full procedure is in [`SKILL.md`](skill/close-idle-sessions/SKILL.md) (Korean).
+
+---
+
+## Features
+
+| Feature | Description |
+|---------|-------------|
+| **Normal exit** | Uses `kill -TERM` so Claude shuts itself down. The history (jsonl) and memory stay intact. |
+| **Recap-based judgement** | Decides whether the work is finished from the Recap and last reply, without opening the session. |
+| **Protects sessions waiting for replies** | Matches tasks handed to other sessions, Orca workers and background jobs with their replies, and keeps sessions still waiting. |
+| **Check right before closing** | Skips a session that moved after your approval or whose PID now belongs to something else. |
+| **Relaunch detection** | Checks the same shell every second for 5 seconds after closing and tells you if a new claude has started. It is not closed automatically. |
+| **Safe to run twice** | If two sessions tidy the same folder at once, a file lock keeps them in order and the later one is told who closed the session. |
+| **Uncommitted changes** | Shows uncommitted changes together with the approval table. |
+
+---
+
+## Safety and privacy
+
+A session left open by mistake can be closed later. A session closed by mistake interrupts work. So whenever something is uncertain, the skill keeps the session.
+
+### Checks right before closing
+
+`sessions.sh close` runs these checks in order just before sending the signal. It sends the signal only when the result is exactly `OK`, and a check that fails with an error also counts as a refusal.
 
 ```
-여기 세션 정리해줘        (clean up the sessions here)
-닫을 수 있는 세션 닫아    (close the sessions that can be closed)
-안 쓰는 세션 꺼줘         (shut down unused sessions)
+key → ① exit signal already sent? ─yes→ report who closed it and when
+    → ② is it a claude process? ─no→ skip (already ended, or another program has the PID)
+    → ③ same start time as the key? ─no→ skip (PID reused)
+    → ④ not this session, and inside the folder? ─no→ skip
+    → ⑤ no work process? ─found→ skip
+    → ⑥ a terminal session, and idle? ─no→ skip (IDE or app, busy, waiting)
+    → ⑦ unchanged since the list was made? ─changed→ skip
+    → ⑧ no reply pending? ─pending→ skip
+    → ⑨ unchanged during these checks? ─changed→ skip
+    → kill -TERM → confirm the exit → watch for a relaunch in the same shell
 ```
 
-You can also call it from the slash menu: `/close-idle-sessions`.
+A key is `PID@start time@last state change`. It holds the values from when the list was made, so later changes can be detected. Skipped sessions are not retried; the reason is reported. The 30-minute idle time and CPU use are only checked when choosing candidates, not here.
 
-Claude then:
-1. Builds the candidate list.
-2. Drops sessions that are mechanically excluded.
-3. Reads the Recap of the remaining sessions and judges them.
-4. Shows you an **approval table**.
-5. Closes only the sessions you approved.
-6. Reports the result and how to reopen.
+The checks are `refusal_reason` in [`sessions.sh`](skill/close-idle-sessions/sessions.sh) and `gate_reason` in [`inspect.py`](skill/close-idle-sessions/inspect.py). The tests are [`sessions_test.zsh`](tests/sessions_test.zsh) and [`inspect_test.py`](tests/inspect_test.py).
 
----
+### How sessions are closed
 
-## 🔍 Approval table example
+| Method | Used | Why |
+|--------|------|-----|
+| `kill -TERM` | ✅ | Claude shuts itself down, so the history stays intact |
+| `orca terminal close --tab` | ❌ | Orca keeps a resume record, so clicking the session in the sidebar opens it again |
+| `kill -9` | ❌ | Can cut the process off while it is writing history |
 
-The values below are made up for illustration.
+### Matching tasks with replies
 
-| Verdict | Key | Location | Idle | Recap (one line) | Reason |
-|---------|-----|----------|------|------------------|--------|
-| Close candidate | `41210@1764460800@1764461000000` | `/` | 95 min | Fixed the login bug and got tests passing | Nothing left to do |
-| Needs confirmation | `41388@1764462000@1764462500000` | `/` | 52 min | Wrote up two design options, waiting for a pick | Waiting on a user decision |
-| Needs confirmation | `41502@1764463000@1764463300000` | `/docs` | 40 min | Reorganized the docs outline | Subfolder session |
-| Keep | `41623@1764464000@1764465000000` | `/` | 35 min | Handed the review to another session | Waiting for a dispatch reply |
+One reply clears one wait. A session that handed over three tasks needs three replies before it can be closed.
 
-`close` prints its results in Korean. They look like this:
+| Task handed over | Cleared by |
+|------------------|-----------|
+| Background Agent · background Bash · SendMessage to an agent | A message with the same `tool-use-id` (the completion notice) |
+| SendMessage to another session | A message from the session with exactly the same name |
+| `orca orchestration dispatch` · `worker-start` · `send` | One `worker_done` |
+| `orca orchestration ask` | One answer (`Re: Question`) |
 
-```
-41210 종료                                              (41210 exited)
-41388 건너뜀: 승인 뒤 세션 상태가 바뀜(다시 목록부터)     (41388 skipped: state changed after approval — start over from the list)
-```
+`orca agent launch` hands work over for good, so no reply comes back. It is not counted as waiting. The skill only reports how many times the command appears, including failures and retries, and the Recap and last reply decide whether the session is waiting for the result.
 
-A skipped session is not retried. To close it, build the list again from the start.
+### What it reads and keeps
 
----
+| | |
+|---|---|
+| Reads | Process information (`ps`, `pgrep`, `lsof`), session state (`~/.claude/sessions/<PID>.json`), conversation history (`~/.claude/projects/*/<session ID>.jsonl`) |
+| Shows to Claude | The session list (PID, terminal, start time, location, CPU) and session ID, up to 500 characters each from the start of the Recap and the end of the last reply, the name of the session or the start of the Orca command it is waiting on, and the start of the command of a relaunched claude. The whole last reply if more is needed to judge |
+| Keeps | A log of exit signals sent (`~/.claude/close-idle-sessions/closed.log`) and its lock file. The log holds the time, the PID and start time of the session that got the signal, and the PID and name of the session that ran the skill, up to the latest 1,000 lines |
+| Network | Not used by the scripts |
 
-## 🛡 Safety guarantees
+### Limitations
 
-Right before sending the signal, `sessions.sh close` re-checks the following, in order.
-It sends the signal only when the checks print exactly `OK` (fail-closed).
-
-| Check | Prevents |
-|-------|----------|
-| Is it a claude process? | The process already exited, or another program now has that PID |
-| Does the start time match the key? | PID reuse |
-| Is it not this session? | The session running the skill closing itself |
-| Is it inside the folder? | Sessions of other projects |
-| No work processes? | Sessions running child processes such as builds or tests (MCP servers are ignored) |
-| Is it a terminal (cli) session? | IDE or app sessions (close behavior unverified) |
-| Is the registry status idle? | busy or waiting sessions |
-| Does `statusUpdatedAt` match the key? | The session became active again after approval |
-| No dispatch waiting for a reply? | A session that handed off work and is waiting for the answer |
-
-The close method is a graceful termination signal. The alternatives are not used, for these reasons:
-
-| Method | Used? | Why |
-|--------|-------|-----|
-| `kill -TERM` | ✅ | Claude exits on its own, so the transcript is kept |
-| `orca terminal close --tab` | ❌ | Orca keeps its resume record, so clicking the sidebar entry reopens the session |
-| `kill -9` | ❌ | Can cut Claude off in the middle of writing the transcript |
+- A PID reused in the very short gap between the last check and the signal cannot be caught.
+- A session whose history file cannot be found is shown as "ask". If you approve it, it is closed without checking for pending replies.
+- The script cannot tell when a session is waiting for `Monitor`, a scheduled job or a `Workflow`. Only the Recap and last reply can show that.
+- It does not match a `worker_done` or an answer to a specific task. The earliest task is treated as answered.
+- Handing work over with no reply expected, such as `orca orchestration send --type handoff`, still counts as waiting. A finished session can therefore be kept.
+- MCP servers (programs that connect tools) are not counted as work, and are recognized by `mcp` or `chrome-native-host` near the start of the command. A session with a server named differently is kept as busy, and a job with `mcp` in that place goes unnoticed.
+- Idle time is counted from the last change of the session state. Each process has its own state file, so the count starts again after a reboot or after `--resume`.
+- Session state and history are files Claude Code uses internally, so an update can change their format. Checked with 2.1.358.
 
 ---
 
-## 🔄 Pairing dispatches with replies
+## Architecture
 
-Each dispatch is released only by **its own matching reply**. One reply never releases a different dispatch.
-
-| What was sent | Released when |
-|---------------|---------------|
-| Background Agent · `run_in_background` Bash · SendMessage to an agent | A `<task-notification>` with the same `tool-use-id` |
-| SendMessage to another session | A `<cross-session-message>` whose `from`/`from-name` exactly equals the target name |
-| `orca orchestration dispatch\|worker-start\|send` | One `worker_done` in an Orca query result or wake-up message |
-| `orca orchestration ask` (a worker asking its coordinator) | One answer (`Re: Question`) in an Orca query result such as `check` |
-
-Orca commands count only at the start of a command segment. An `orca …` written inside code or a string is not a dispatch.
-`orca agent launch` hands work off and never gets a reply, so it does not count as waiting; the output only notes how many times it was run. Whether the session still expects the result is judged from its Recap and last reply.
-If the last line of the transcript is broken because it is still being written, the session is excluded without a verdict.
-
----
-
-## 🗂 Repository layout
-
-```
-close-idle-sessions/
-├── skill/close-idle-sessions/
-│   ├── SKILL.md        Skill definition loaded by the model (triggers, procedure, judgment rules)
-│   ├── sessions.sh     list · inspect · close (process checks and closing)
-│   └── inspect.py      Reads the registry and transcripts to build verdict material (read-only)
-├── tests/
-│   ├── sessions_test.zsh   Tests the close path with fake claude processes
-│   └── inspect_test.py     Tests verdicts with a fake registry and jsonl files
-├── .github/workflows/test.yml  CI (runs both suites on macOS runners)
-└── README.md · README.en.md · LICENSE · AGENTS.md · CLAUDE.md
+```mermaid
+flowchart TD
+    REQ[User request] --> LIST[sessions.sh list<br/>sessions in the folder and their keys]
+    LIST --> INSPECT[sessions.sh inspect<br/>state · Recap · last reply · pending replies]
+    INSPECT -- left out --> TABLE
+    INSPECT -- needs judgement --> JUDGE[Claude reads the Recap and sorts]
+    JUDGE --> TABLE[Approval table<br/>close · ask · keep]
+    TABLE --> STOP((Stop<br/>user approval))
+    STOP --> GATE{sessions.sh close<br/>checks right before closing}
+    GATE -- OK --> TERM[kill -TERM<br/>confirm exit · watch for relaunch]
+    GATE -- refused --> SKIP[Skip · reason]
+    TERM --> REPORT[Report the result and how to reopen]
+    SKIP --> REPORT
 ```
 
-The runtime uses only built-in macOS tools (`ps`, `pgrep`, `lsof`, `date`), zsh and the Python 3 standard library. No network access or outbound messages.
+Process checks, key comparison and reply matching follow fixed rules in the scripts. Claude only makes the judgement that requires reading. While making the list the skill also looks at Claude Code's own session list (`ListAgents`), and before showing the table it runs `git status --short` to find uncommitted changes.
 
 ---
 
-## 🧰 CLI subcommands
+## Installation
 
-These are the commands the skill uses internally. You can also run them directly.
+### Requirements
 
-| Command | What it does | Notes |
-|---------|--------------|-------|
-| `sessions.sh list <folder>` | Sessions in the folder and their close keys (found by process name and the session registry) | Key = `PID@start-time@status-updated-at` |
-| `sessions.sh inspect <PID>…` | Status, idle time, Recap, last reply, dispatches waiting for replies | Read-only |
-| `sessions.sh close <folder> <key>…` | Re-check, then `kill -TERM`, confirm exit, watch for relaunch | Non-zero exit code if anything failed or was skipped |
+- macOS — uses the built-in zsh and BSD `ps`, `pgrep` and `date -j`.
+- [Claude Code](https://claude.com/claude-code)
+- `git` and `python3` — if missing, install them with `xcode-select --install`. Python uses the standard library only.
 
-Environment variables:
-- `CIS_EXIT_WAIT`: how long to wait for exit (default 10 s)
-- `CIS_RELAUNCH_WAIT`: how long to watch for relaunch (default 5 s)
-- `CIS_MIN_IDLE_MIN`: minimum idle time before `inspect` considers a session (default 30 min)
-- `CIS_HOME`: home directory override (for tests)
+[Orca](https://github.com/stablyai/orca) is optional. Its replies are checked only if you used it to hand work to another session.
 
-`close` records each session it closes in `~/.claude/close-idle-sessions/closed.log`. If two sessions clean up the same folder at once, the later one sees `이미 종료됨 — <time>에 <session name>(PID n)이 닫음` (already closed — closed by that session at that time).
+### Install
 
----
-
-## 🚀 Install
-
-```sh
-git clone https://github.com/KimHands/close-idle-sessions
+```bash
+git clone https://github.com/KimHands/close-idle-sessions.git
+mkdir -p ~/.claude/skills
 cp -R close-idle-sessions/skill/close-idle-sessions ~/.claude/skills/
 ```
 
----
+Open a new Claude Code session and `close-idle-sessions` appears in the skill list. To update, run `git -C close-idle-sessions pull` in the same place and then the last line again.
 
-## 🧪 Tests
+### Uninstall
 
-```sh
-python3 -I tests/inspect_test.py   # 41 verdict tests
-zsh tests/sessions_test.zsh        # 48 close-path tests
+```bash
+rm -rf ~/.claude/skills/close-idle-sessions   # the skill
+rm -rf ~/.claude/close-idle-sessions          # the close log
 ```
 
-| Scope | Details |
-|-------|---------|
-| Covered | Folder filter, key matching, refusing PID reuse / outside folder / busy / work process / state change after approval / pending reply, same-shell relaunch detection, dispatch/reply pairing |
-| CI | GitHub Actions runs both suites on a macOS runner (`macos-latest`) |
-| Not covered | Closing a real Claude Code session, tty number reuse (needs a PTY), Orca UI behavior |
+---
 
-The close-path tests only use fake processes: `/bin/sleep` and `/bin/zsh` copied under the name `claude`. Real sessions are never touched.
-macOS SIGKILLs copied system binaries, so the tests ad-hoc re-sign them (`codesign -s -`).
+## Usage
+
+Ask in a Claude Code session opened in the folder you want to tidy.
+
+| Say | What happens |
+|-----|--------------|
+| "여기 세션 정리해줘" (tidy up the sessions here) · "안 쓰는 세션 꺼줘" (close the ones I'm not using) | Reads the list and shows the approval table |
+| `/close-idle-sessions` | The same, from the menu |
+| (after the table) "닫을 후보만 닫아줘" (close only the close candidates) | Closes only the sessions marked "close" |
+| (after the table) "96128만 닫아줘" (close only 96128) | Closes only the session with that PID |
+
+### Running the commands yourself
+
+These are the commands the skill uses internally. **Running `close` yourself does not ask for approval and does not check the idle time.**
+
+```bash
+S=~/.claude/skills/close-idle-sessions/sessions.sh
+$S list "$PWD"                                   # list sessions; the first column is the key
+$S inspect 96128                                 # state, Recap, last reply and pending replies by PID
+$S close "$PWD" 96128@1798601234@1798622080812   # close, using the key exactly as listed
+```
+
+`list` and `inspect` are read-only. `close` returns a non-zero exit code if any session could not be closed or was skipped.
+
+| Environment variable | Meaning | Default |
+|----------------------|---------|---------|
+| `CIS_MIN_IDLE_MIN` | Minimum idle time to be judged | 30 min |
+| `CIS_EXIT_WAIT` | How long to wait for the exit | 10 s |
+| `CIS_RELAUNCH_WAIT` | How long to watch for a relaunch | 5 s |
+| `CIS_HOME` | Replaces the home folder (for tests) | `~` |
 
 ---
 
-## ⚠️ Non-goals · caveats
+## Tests
 
-- Sessions in other folders are never touched.
-- Sessions waiting for input (waiting) or for a reply are never closed.
-- Nothing is closed without approval. It is not meant to run periodically via `/loop` or scheduled tasks.
-- **macOS only** (`date -j`, BSD `ps`/`pgrep`).
-- VS Code, other IDE extension and desktop app sessions (registry `entrypoint` other than `cli`) are listed with an `IDE·앱-세션` flag but never closed. How those apps react to the termination signal hasn't been measured yet.
-- After a reboot or a `--resume`, a session's idle time starts counting from zero.
-- A PID reused in the tiny gap between the last check and the signal cannot be prevented.
-- The skill instructions and script messages are in Korean.
+```bash
+python3 -I tests/inspect_test.py   # judgement
+zsh tests/sessions_test.zsh        # closing
+```
 
----
+GitHub Actions ([`test.yml`](.github/workflows/test.yml)) runs both on a macOS runner for every push to `main` and every pull request.
 
-## 📚 Docs
+| | |
+|---|---|
+| Covered | Folder filter, key comparison, the refusals right before closing, relaunch in the same shell, concurrent runs, matching tasks with replies |
+| Not covered | Closing a real Claude Code session, leaving out the session that runs the skill, reuse of terminal numbers (tty), Orca's own screens |
 
-| File | Contents |
-|------|----------|
-| `skill/close-idle-sessions/SKILL.md` | Skill definition · procedure · Recap judgment rules |
-| `AGENTS.md` | Design decisions · measurements · safeguards · working rules (Korean) |
-| `README.md` | Korean README |
+The closing tests use only fake processes: copies of `/bin/sleep` and `/bin/zsh` named `claude`. Real sessions are never touched.
 
 ---
 
-## 📄 License
+## Project structure
 
-This project is released under the [MIT License](LICENSE).
+```
+close-idle-sessions/
+├── skill/close-idle-sessions/   ← the skill folder you install
+│   ├── SKILL.md                 procedure and judging criteria
+│   ├── sessions.sh              list · inspect · close
+│   └── inspect.py               reads state and history to prepare the judgement (read-only)
+├── tests/
+│   ├── inspect_test.py          judgement tests with fake history
+│   └── sessions_test.zsh        closing tests with fake processes
+├── docs/screenshots/            README recording
+├── .github/workflows/test.yml   CI
+└── AGENTS.md                    design decisions, measurements, working rules
+```
+
+---
+
+## Principles
+
+- Sessions you did not approve are never closed. The skill is not run automatically through `/loop` or scheduled jobs.
+- When something is uncertain, keep the session. A failed check counts as a refusal, not a pass.
+- Scripts handle whatever fixed rules can decide. The model only makes judgements that require reading.
+- Automated tests use fake processes only. When checking with real sessions, only sessions the user named are closed.
+
+---
+
+## Documents
+
+| Document | Contents |
+|----------|----------|
+| [`SKILL.md`](skill/close-idle-sessions/SKILL.md) | Skill definition, procedure, judging criteria (Korean) |
+| [`AGENTS.md`](AGENTS.md) | Design decisions, measurements, known gaps, working rules (Korean) |
+| [`README.md`](README.md) | Korean README |
+
+---
+
+## License
+
+[MIT License](LICENSE)
