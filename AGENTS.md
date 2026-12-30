@@ -24,7 +24,8 @@
   - 백그라운드 Agent(`Async agent launched`)·`run_in_background` Bash·에이전트로 보낸 SendMessage → 같은 `tool-use-id`의 `<task-notification>`
   - 다른 세션으로 보낸 SendMessage → 그 이름이 from/from-name에 있는 `<cross-session-message`
   - `orca orchestration dispatch|worker-start|send` → Orca 조회 결과나 깨우기 메시지의 `worker_done` 한 건(메시지 하나가 한 건만 푼다).
-    `orca agent launch`는 답장이 없는 맡기기라 세지 않는다(Orca 안내: 넘기면 끝이고 기다리지 않는다). 세면 허브처럼 일을 넘기기만 하는 세션이 영영 닫히지 않는다.
+    `orca agent launch`는 답장이 없는 맡기기라 대기로 세지 않는다(Orca 안내: 넘기면 끝이고 기다리지 않는다). 세면 허브처럼 일을 넘기기만 하는 세션이 영영 닫히지 않는다.
+    대신 몇 번 불렀는지 `주의` 줄로 알린다(판정에 쓰지 않으므로 `$(…)`·`do` 뒤에 있는 것도 넓게 센다). 결과를 이 세션이 이어받기로 했는지는 판단하는 Claude가 본다(실측: launch 말고는 대기가 없던 세션 17개 중 4개가 결과를 이어받겠다고 했다).
     명령은 `&&`·`;`·`|`·줄바꿈으로 나눠 판정하고, `--type worker_done`(워커의 완료 보고)·`--help`(따옴표 밖)는 디스패치가 아니다.
   - SendMessage 답장은 `from`/`from-name` 값이 `to`와 **정확히** 같아야 한다.
   - Orca `ask`(2026-11-30 실측: 워커 1개로 ask→reply→worker_done): ask 결과는 `Question msg_… sent.`, 깨우기 메시지는 "You have 1 orchestration message" 알림뿐이고,
@@ -32,6 +33,8 @@
   - Orca 명령은 명령 조각의 **맨 앞**(환경변수 대입·경로 허용)에 있을 때만 센다. 실측 오탐: 이 저장소를 고치던 세션의 heredoc·grep·테스트 문자열 속 `orca …`가 디스패치로 잡혀,
     실제 `worker-start`의 `worker_done`이 엉뚱한 건을 풀었다.
 - 기록 마지막 줄이 깨졌거나(쓰는 중) 레지스트리가 비정상이면 `제외(판정 불가)`. 기록 파일을 못 찾으면 `확인 필요`.
+- 알고 남겨 둔 빈틈(2026-12-30 검토): `worker_done`이 어느 디스패치의 것인지 보지 않고 맨 앞 한 건을 푼다. `Monitor`·`ScheduleWakeup`·`CronCreate`·`Workflow`로 기다리는 것은 세지 않는다.
+  반대로 `send --type handoff`는 답장이 오지 않는데도 대기로 센다(남기는 쪽).
 - 정한 기본값(사용자 미응답으로 추천안 채택): 요청 시에만 실행 · 후보 표 승인 후 닫기 · 현재 폴더만 · 사용자 결정만 남은 세션은 "확인 필요".
 
 ## 종료 경로 안전장치 (Codex 리뷰 1회차, 2026-11-30)
@@ -69,7 +72,7 @@
   이 컴퓨터에 VS Code·IDE가 없어 종료 신호에 대한 앱 반응을 실측하지 못했기 때문이다. 실측하면 이 제한을 다시 본다.
 
 ## 테스트
-- `python3 -I tests/inspect_test.py`(39개) — 임시 HOME(`CIS_HOME`)에 가짜 레지스트리·jsonl을 만들어 판정을 검사한다.
+- `python3 -I tests/inspect_test.py`(41개) — 임시 HOME(`CIS_HOME`)에 가짜 레지스트리·jsonl을 만들어 판정을 검사한다.
 - `zsh tests/sessions_test.zsh`(48개) — 가짜 claude(`/bin/sleep`·`/bin/zsh`를 `claude` 이름으로 복사해 ad-hoc 재서명)만 쓴다. 실제 세션은 건드리지 않는다.
 - macOS는 복사한 시스템 바이너리를 재서명 없이 실행하면 SIGKILL(137)로 막는다.
 - CI: `.github/workflows/test.yml`(macOS 러너에서 두 테스트).

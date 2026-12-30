@@ -28,7 +28,7 @@
 
 - **Graceful close** — sends `kill -TERM` so Claude exits on its own. The transcript and memory are kept intact.
 - **Recap-based judgment** — reads each session's Recap (conversation summary) and last reply, and sorts it into "close candidate / needs confirmation / keep".
-- **Protects sessions waiting for replies** — a session that handed work to another session, an Orca worker or a background task and hasn't heard back is never closed.
+- **Protects sessions waiting for replies** — a session that handed work to another session, an Orca worker or a background task, expects a reply and hasn't received it yet is never closed.
 - **Re-check right before closing** — if a session's state changed even once after you approved it, it is not closed.
 - **Relaunch detection** — reports a new claude that appears in the closed session's parent shell. A relaunched session is never closed automatically.
 - **Scripts are deterministic, the model judges** — process checks, key matching and dispatch/reply pairing are done by scripts; reading the Recap and deciding is done by the model.
@@ -118,6 +118,7 @@ Each dispatch is released only by **its own matching reply**. One reply never re
 | `orca orchestration ask` (a worker asking its coordinator) | One answer (`Re: Question`) in an Orca query result such as `check` |
 
 Orca commands count only at the start of a command segment. An `orca …` written inside code or a string is not a dispatch.
+`orca agent launch` hands work off and never gets a reply, so it does not count as waiting; the output only notes how many times it was run. Whether the session still expects the result is judged from its Recap and last reply.
 If the last line of the transcript is broken because it is still being written, the session is excluded without a verdict.
 
 ---
@@ -173,7 +174,7 @@ cp -R close-idle-sessions/skill/close-idle-sessions ~/.claude/skills/
 ## 🧪 Tests
 
 ```sh
-python3 -I tests/inspect_test.py   # 39 verdict tests
+python3 -I tests/inspect_test.py   # 41 verdict tests
 zsh tests/sessions_test.zsh        # 48 close-path tests
 ```
 

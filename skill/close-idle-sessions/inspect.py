@@ -12,7 +12,7 @@
 - 백그라운드 Agent·Bash, 에이전트로 보낸 SendMessage: 같은 tool-use-id의 <task-notification>
 - 다른 세션으로 보낸 SendMessage: 그 세션 이름이 from/from-name에 있는 <cross-session-message>
 - Orca 디스패치(orchestration dispatch|worker-start|send): Orca 조회 결과나 깨우기 메시지의 worker_done 한 건
-- orca agent launch는 답장이 없는 맡기기라 세지 않는다. 결과를 기다리는지는 Recap과 마지막 응답으로 판단한다
+- orca agent launch는 답장이 없는 맡기기라 대기로 세지 않고, 몇 번 불렀는지 `주의` 줄로 알린다. 결과를 기다리는지는 Recap과 마지막 응답으로 판단한다
 - Orca ask(워커→코디네이터 질문): 조회 결과의 답장 한 건(`Re: Question`, 2026-11-30 실측)
 Orca 답장은 메시지 레코드(`msg_ID 종류 from 보낸이` + 다음 줄 제목) 단위로 세고, 같은 메시지 ID는 한 번만 센다.
 """
@@ -33,6 +33,8 @@ ASSIGN = r"\w+=(?:'[^']*'|\"[^\"]*\"|\S*)\s+"
 WRAPPER = r"(?:env|command|exec|nohup|time|sudo|xargs)\s+(?:-\S+\s+)*"
 COMMAND_START = rf"^\s*(?:{ASSIGN}|{WRAPPER})*(?:\S*/)?"
 ORCA_DISPATCH = re.compile(COMMAND_START + r"(?P<cmd>orca\s+orchestration\s+(?P<verb>dispatch|worker-start|ask|send)\b.*)")
+# launch는 알리기만 하고 판정에 쓰지 않으므로 `$(…)`나 do·then 뒤에 있는 것까지 넓게 센다
+ORCA_LAUNCH = re.compile(rf"(?:^|[;&|(`]|\b(?:do|then|if|else)\b)\s*(?:{ASSIGN}|{WRAPPER})*(?:\S*/)?orca\s+agent\s+launch\b(?!\s+(?:--help|-h)\b)", re.M)
 WORKER_DONE_FLAG = re.compile(r"--type[\s=]+['\"]?worker_done")
 ASK_ANSWER = "Re: Question"
 # 실측한 결과 문구: ask → "Question msg_… sent.", worker-start → "dispatchId=ctx_… taskId=…"
@@ -127,6 +129,7 @@ class DispatchTracker:
         self.reply_reads = set()
         self.orca_kinds = {}       # tool_use_id -> 명령 모양으로 이미 센 종류(ask/dispatch)
         self.seen_mail = set()
+        self.launches = 0          # orca agent launch 명령 수(답장이 없어 대기로 세지 않고 알리기만 한다)
 
     def on_tool_use(self, block):
         name, args, tool_id = block.get("name"), block.get("input") or {}, block.get("id")
@@ -137,6 +140,7 @@ class DispatchTracker:
             self.background_candidates[tool_id] = "백그라운드 Agent"
         elif name == "SendMessage":
             self.waiting_peers[tool_id] = str(args.get("to", ""))
+        self.launches += len(ORCA_LAUNCH.findall(command))
         for verb, dispatch in orca_dispatches(command):
             kind = "ask" if verb == "ask" else "dispatch"
             self.orca_list(kind).append(f"Orca: {dispatch}")
@@ -271,6 +275,8 @@ def detail_lines(found):
              f"   마지막 응답: {one_line(reply_text[1])[-TEXT_LIMIT:] if reply_text else '-'}"]
     if reply_text and DO_NOT_CLOSE.search(reply_text[1]):
         lines.append("   주의: 마지막 응답에 '닫지 마/말' 표현이 있음")
+    if found["tracker"].launches:
+        lines.append(f"   주의: orca agent launch 명령 {found['tracker'].launches}번(실패·재시도 포함). 답장이 오지 않아 결과를 기다리는지 알 수 없음")
     return lines
 
 

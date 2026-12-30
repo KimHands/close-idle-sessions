@@ -148,6 +148,23 @@ class InspectTest(unittest.TestCase):
         self.add_session(119, [assistant(tool("Bash", "toolu_a", command="orca agent launch --prompt '조사'"))])
         self.assertEqual(self.verdict(119), "판단 필요")
 
+    def test_launch_is_noted_in_the_output(self):
+        launches = ["orca agent launch --prompt x", 'ID="$(orca agent launch --prompt x --json)"',
+                    "for p in a b; do orca agent launch --worktree path:$p; done",
+                    'cd repo && ORCA_X=1 orca agent launch --prompt "도구의 --help를 보고\n정리해라"']
+        others = ["orca agent launch --help | head", "grep -rn 'orca agent launch' docs", 'echo "orca agent launch 설명"']
+        self.add_session(124, [assistant(tool("Bash", f"toolu_{i}", command=c)) for i, c in enumerate(launches)])
+        self.add_session(125, [assistant(tool("Bash", f"toolu_{i}", command=c)) for i, c in enumerate(others)])
+        self.assertIn("주의: orca agent launch 명령 4번", self.run_inspect(124))
+        self.assertNotIn("주의: orca agent launch", self.run_inspect(125))
+
+    def test_worker_done_after_a_launch_releases_the_dispatch(self):
+        launch = assistant(tool("Bash", "toolu_a", command="orca agent launch --prompt x"))
+        dispatch = assistant(tool("Bash", "toolu_b", command="orca orchestration dispatch --task t1 --to term_a"))
+        check = assistant(tool("Bash", "toolu_c", command="orca orchestration check --run run_1"))
+        self.add_session(126, [launch, dispatch, check, result("toolu_c", WORKER_DONE)])
+        self.assertEqual(self.verdict(126), "판단 필요")
+
     def test_launch_does_not_hide_a_chained_dispatch(self):
         chained = "orca agent launch --prompt x && orca orchestration dispatch --task t2 --to term_b"
         self.add_session(123, [assistant(tool("Bash", "toolu_a", command=chained))])
