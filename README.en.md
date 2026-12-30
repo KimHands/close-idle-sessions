@@ -181,6 +181,7 @@ One reply clears one wait. A session that handed over three tasks needs three re
 ### Limitations
 
 - A PID reused in the very short gap between the last check and the signal cannot be caught.
+- Inside a sandbox, process information cannot be read, so `list` and `close` stop with an error.
 - A session whose history file cannot be found is shown as "ask". If you approve it, it is closed without checking for pending replies.
 - The script cannot tell when a session is waiting for `Monitor`, a scheduled job or a `Workflow`. Only the Recap and last reply can show that.
 - It does not match a `worker_done` or an answer to a specific task. The earliest task is treated as answered.
@@ -263,7 +264,7 @@ $S inspect 96128                                 # state, Recap, last reply and 
 $S close "$PWD" 96128@1798601234@1798622080812   # close, using the key exactly as listed
 ```
 
-`list` and `inspect` are read-only. `close` returns a non-zero exit code if any session could not be closed or was skipped.
+`list` and `inspect` are read-only. If `list` cannot read process information, it prints an error and returns a non-zero exit code instead of an empty list. `close` returns a non-zero exit code if any session could not be closed or was skipped.
 
 | Environment variable | Meaning | Default |
 |----------------------|---------|---------|

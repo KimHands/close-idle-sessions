@@ -6,6 +6,7 @@
 # 환경변수: CIS_EXIT_WAIT(기본 10초), CIS_RELAUNCH_WAIT(기본 5초), CIS_HOME(기본 ~)
 # 닫은 기록: $CIS_HOME/.claude/close-idle-sessions/closed.log (시각·PID·시작시각·닫은 세션 PID·이름, 탭 구분, 최근 1000줄)
 
+PATH="$PATH:/usr/sbin"  # lsof가 여기 있다. PATH에 없는 셸에서도 찾게 맨 뒤에 붙인다
 typeset -gA SHELL_OF EXISTING_SIBLINGS REPORTED
 INSPECT="${0:A:h}/inspect.py"
 CLOSE_LOG="${CIS_HOME:-$HOME}/.claude/close-idle-sessions/closed.log"
@@ -17,6 +18,9 @@ is_claude() {
   local comm=$(ps -o comm= -p "$1" 2>/dev/null)
   [[ ${comm:t} == claude ]]
 }
+
+# 살아 있는데(신호 0으로 확인) 이름을 읽지 못하는 프로세스. 끝난 프로세스는 여기에 걸리지 않는다
+is_unreadable() { [[ -z $(ps -o comm= -p "$1" 2>/dev/null) ]] && kill -0 "$1" 2>/dev/null }
 
 own_session_pid() {
   local p=$$
@@ -34,11 +38,20 @@ start_epoch() {
   [[ -n $lstart ]] && LC_ALL=C date -j -f "%a %b %d %T %Y" "$lstart" +%s 2>/dev/null
 }
 
+# UTF-8 로캘이 아닌 셸에서는 lsof가 한글을 \xeb\x8b… 같은 글자로 바꿔 내므로 원래대로 되돌린다
 cwd_of() {
-  lsof -a -p "$1" -d cwd -Fn 2>/dev/null | grep '^n' | cut -c2-
+  local raw=$(lsof -a -p "$1" -d cwd -Fn 2>/dev/null | grep '^n' | cut -c2-)
+  print -r -- "${(g::)raw}"
 }
 
 is_inside() { [[ "$1" == "$2" || "$1" == "$2"/* ]] }
+
+# 조회가 실패하면 세션이 없는 것이 아니라 볼 수 없는 것이다(샌드박스 등). 빈 목록 대신 오류를 내고 끝낸다
+stop_unreadable() { echo "$1. 세션이 없다는 뜻이 아님" >&2; exit 1 }
+
+require_process_info() {
+  [[ -n $(ps -o comm= -p $$ 2>/dev/null) && -n $(cwd_of $$) ]] || stop_unreadable "프로세스 정보를 읽지 못함(ps·lsof 실행 실패)"
+}
 
 status_updated_at() { python3 -I "$INSPECT" --updated "$1" 2>/dev/null || echo - }
 
@@ -47,19 +60,26 @@ status_updated_at() { python3 -I "$INSPECT" --updated "$1" 2>/dev/null || echo -
 typeset -gA ENTRYPOINT
 typeset -ga CANDIDATES
 load_candidates() {
-  local pid entrypoint registered=$(python3 -I "$INSPECT" --registered 2>/dev/null)
+  local pid entrypoint registered named
+  registered=$(python3 -I "$INSPECT" --registered 2>/dev/null) || stop_unreadable "세션 레지스트리를 읽지 못함(python3 실행 실패)"
+  named=$(pgrep -a -f '^claude')
+  (( $? > 1 )) && stop_unreadable "프로세스 목록을 읽지 못함(pgrep 실행 실패)"
   while IFS=$'\t' read -r pid entrypoint; do
     [[ -n $pid ]] && ENTRYPOINT[$pid]=$entrypoint
   done <<< "$registered"
   CANDIDATES=()
-  for pid in $({ pgrep -a -f '^claude'; print -l ${(k)ENTRYPOINT} } | sort -un); do
-    is_claude $pid && CANDIDATES+=($pid)
+  for pid in $(print -l ${(f)named} ${(k)ENTRYPOINT} | sort -un); do
+    if is_claude $pid; then CANDIDATES+=($pid)
+    elif is_unreadable $pid; then echo "$pid: 이름을 읽지 못해 목록에서 뺌(Claude 세션일 수 있음)" >&2; fi
   done
 }
 
+# pgrep의 종료 코드 1은 자식 없음, 2 이상은 조회 실패다. 실패를 '작업 없음'으로 읽지 않는다
 non_mcp_children() {
-  local c head
-  for c in $(pgrep -P "$1"); do
+  local c head kids
+  kids=$(pgrep -P "$1")
+  (( $? > 1 )) && { echo 조회-실패; return; }
+  for c in ${(f)kids}; do
     head=$(ps -o command= -p "$c" | awk '{print $1, $2, $3}')
     [[ ${head:l} == *mcp* || $head == *chrome-native-host* ]] || echo "$c"
   done
@@ -71,13 +91,17 @@ list_sessions() {
   load_candidates
   for pid in $CANDIDATES; do
     local cwd=$(cwd_of $pid)
+    [[ -z $cwd ]] && kill -0 $pid 2>/dev/null && echo "$pid: 위치를 읽지 못해 목록에서 뺌(이 폴더의 세션일 수 있음)" >&2
     is_inside "$cwd" "$root" || continue
     local flags=()
     [[ $pid == $me ]] && flags+=(이-세션)
     [[ -n ${ENTRYPOINT[$pid]} && ${ENTRYPOINT[$pid]} != cli ]] && flags+=(IDE·앱-세션)
     [[ "$cwd" != "$root" ]] && flags+=(서브폴더)
-    [[ -n "$(non_mcp_children $pid)" ]] && flags+=(작업-프로세스-있음)
+    local kids=$(non_mcp_children $pid)
+    [[ $kids == 조회-실패 ]] && flags+=(작업-확인-못함)
+    [[ -n $kids && $kids != 조회-실패 ]] && flags+=(작업-프로세스-있음)
     local cpu=$(ps -o %cpu= -p $pid | tr -d ' ')
+    [[ -n $cpu ]] || continue  # 확인하는 사이에 끝난 세션
     (( ${cpu%.*} >= 5 )) && flags+=(CPU-사용중)
     echo "$pid@$(start_epoch $pid)@$(status_updated_at $pid)|$(ps -o tty= -p $pid)|$(ps -o lstart= -p $pid)|${cwd#$root}|$cpu|${(j:,:)flags}"
   done
@@ -124,8 +148,12 @@ refusal_reason() {
   is_claude $pid || { echo "claude 프로세스가 아님(PID 재사용 의심)"; return; }
   [[ $(start_epoch $pid) == $epoch ]] || { echo "시작 시각이 달라짐(PID 재사용)"; return; }
   [[ $pid == $me ]] && { echo "이 세션"; return; }
-  is_inside "$(cwd_of $pid)" "$root" || { echo "폴더 밖 세션"; return; }
-  [[ -n "$(non_mcp_children $pid)" ]] && { echo "작업 프로세스 있음"; return; }
+  local cwd=$(cwd_of $pid)
+  [[ -n $cwd ]] || { echo "위치를 읽지 못함"; return; }
+  is_inside "$cwd" "$root" || { echo "폴더 밖 세션"; return; }
+  local kids=$(non_mcp_children $pid)
+  [[ $kids == 조회-실패 ]] && { echo "작업 프로세스가 있는지 확인하지 못함"; return; }
+  [[ -n $kids ]] && { echo "작업 프로세스 있음"; return; }
   echo OK
 }
 
@@ -208,9 +236,9 @@ close_sessions() {
 }
 
 case "$1" in
-  list)    list_sessions "${2:-$PWD}" ;;
+  list)    require_process_info; list_sessions "${2:-$PWD}" ;;
   inspect) shift; python3 -I "${0:A:h}/inspect.py" "$@" ;;
   close)   shift; [[ -d "$1" ]] || { echo "usage: $0 close <폴더> <PID@시작시각@상태갱신시각>..." >&2; exit 1; }
-           close_sessions "$@" ;;
+           require_process_info; close_sessions "$@" ;;
   *)       echo "usage: $0 list <dir> | inspect <PID>... | close <dir> <PID@start@updated>..." >&2; exit 1 ;;
 esac

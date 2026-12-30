@@ -103,6 +103,113 @@ test_list_flags_child_process() {
   pkill -P $fake; kill $fake
 }
 
+test_list_works_without_usr_sbin_in_path() {
+  spawn_shell $WORK 'claude 300; :'; local shell=$REPLY
+  local pid=$(claude_under $shell)
+  register $pid
+  OUT=$(PATH=/usr/bin:/bin zsh $SCRIPT list $WORK 2>&1); STATUS=$?
+  check "list: PATH에 /usr/sbin이 없어도 세션이 온전한 키로 나온다" contains "$(key_of $pid)|"
+  check "list: PATH에 /usr/sbin이 없어도 종료 코드 0"               succeeded
+  kill $pid
+}
+
+test_list_finds_korean_folder_without_utf8_locale() {
+  local dir=$TMP/한글폴더; mkdir -p $dir
+  spawn_shell $dir 'claude 300; :'; local shell=$REPLY
+  local pid=$(claude_under $shell)
+  OUT=$(env -u LANG -u LC_ALL -u LC_CTYPE zsh $SCRIPT list $dir 2>&1)
+  check "list: UTF-8 로캘이 아니어도 한글 폴더의 세션이 나온다" contains "$pid@"
+  kill $pid
+}
+
+test_list_stops_when_candidates_cannot_be_read() {
+  local tool
+  for tool in python3 pgrep; do
+    mkdir -p $TMP/broken-$tool
+    printf '#!/bin/sh\nexit 3\n' > $TMP/broken-$tool/$tool && chmod +x $TMP/broken-$tool/$tool
+    OUT=$(PATH=$TMP/broken-$tool:$PATH zsh $SCRIPT list $WORK 2>&1); STATUS=$?
+    check "list: ${tool}가 실패하면 빈 목록 대신 오류를 알린다" contains "세션이 없다는 뜻이 아님"
+    check "list: ${tool}가 실패하면 종료 코드가 0이 아니다"      failed
+  done
+}
+
+test_list_is_quiet_about_ended_processes() {
+  sleep 0 & local ended=$!; wait $ended
+  register $ended
+  OUT=$(zsh $SCRIPT list $WORK 2>&1)
+  check "list: 레지스트리에 남은 끝난 PID는 알리지 않는다" not_contains "목록에서 뺌"
+  spawn_shell $WORK 'claude 300; :'; local shell=$REPLY
+  local pid=$(claude_under $shell)
+  mkdir -p $TMP/ps-ended
+  printf '#!/bin/sh\ncase "$*" in *%%cpu*) exit 1;; esac\nexec /bin/ps "$@"\n' > $TMP/ps-ended/ps && chmod +x $TMP/ps-ended/ps
+  OUT=$(PATH=$TMP/ps-ended:$PATH zsh $SCRIPT list $WORK 2>&1)
+  check "list: 확인하는 사이에 끝난 세션은 빈 줄로 내지 않는다" not_contains "$pid@"
+  kill $pid
+}
+
+test_unreadable_process_info_is_an_error() {
+  spawn_shell $WORK 'claude 300; :'; local shell=$REPLY tool
+  local pid=$(claude_under $shell)
+  register $pid
+  local key=$(key_of $pid)
+  for tool in lsof ps; do
+    mkdir -p $TMP/broken-$tool
+    printf '#!/bin/sh\nexit 1\n' > $TMP/broken-$tool/$tool && chmod +x $TMP/broken-$tool/$tool
+    OUT=$(PATH=$TMP/broken-$tool:$PATH zsh $SCRIPT list $WORK 2>&1); STATUS=$?
+    check "list: ${tool}가 실패하면 빈 목록 대신 오류를 알린다" contains "프로세스 정보를 읽지 못함"
+    check "list: ${tool}가 실패하면 종료 코드가 0이 아니다"      failed
+    OUT=$(PATH=$TMP/broken-$tool:$PATH zsh $SCRIPT close $WORK $key 2>&1); STATUS=$?
+    check "close: ${tool}가 실패하면 까닭을 알리고 끝난다"       contains "프로세스 정보를 읽지 못함"
+    check "close: ${tool}가 실패하면 종료 코드가 0이 아니다"     failed
+    check "close: ${tool}가 실패하면 신호를 보내지 않는다"        alive $pid
+  done
+  kill $pid
+}
+
+# lsof가 이 스크립트 자신의 위치는 읽지만 claude의 위치는 못 읽는 경우
+test_unreadable_cwd_is_reported() {
+  spawn_shell $WORK 'claude 300; :'; local shell=$REPLY
+  local pid=$(claude_under $shell)
+  register $pid
+  mkdir -p $TMP/partial-lsof
+  printf '#!/bin/sh\ncase "$(ps -o comm= -p "$3")" in *claude) exit 1;; esac\nexec /usr/sbin/lsof "$@"\n' > $TMP/partial-lsof/lsof
+  chmod +x $TMP/partial-lsof/lsof
+  OUT=$(PATH=$TMP/partial-lsof:$PATH zsh $SCRIPT list $WORK 2>&1)
+  check "list: 위치를 못 읽은 세션은 뺐다고 알린다" contains "$pid: 위치를 읽지 못해"
+  OUT=$(PATH=$TMP/partial-lsof:$PATH zsh $SCRIPT close $WORK $(key_of $pid) 2>&1)
+  check "close: 위치를 못 읽으면 그 까닭으로 거부한다" contains "$pid 건너뜀: 위치를 읽지 못함"
+  kill $pid
+}
+
+# ps가 이 스크립트 자신의 이름은 읽지만 claude의 이름은 못 읽는 경우
+test_list_reports_process_with_unreadable_name() {
+  spawn_shell $WORK 'claude 300; :'; local shell=$REPLY
+  local pid=$(claude_under $shell)
+  mkdir -p $TMP/partial-ps
+  printf '#!/bin/sh\ncase "$*" in *"-p %s") exit 1;; esac\nexec /bin/ps "$@"\n' $pid > $TMP/partial-ps/ps
+  chmod +x $TMP/partial-ps/ps
+  OUT=$(PATH=$TMP/partial-ps:$PATH zsh $SCRIPT list $WORK 2>&1)
+  check "list: 이름을 못 읽은 프로세스는 뺐다고 알린다" contains "$pid: 이름을 읽지 못해"
+  kill $pid
+}
+
+test_unreadable_children_are_not_taken_as_idle() {
+  spawn_shell $WORK 'claude 300; :'; local shell=$REPLY
+  local pid=$(claude_under $shell)
+  register $pid
+  local key=$(key_of $pid)
+  mkdir -p $TMP/broken-pgrep
+  printf '#!/bin/sh\n[ "$1" = -P ] && exit 3\nexec /usr/bin/pgrep "$@"\n' > $TMP/broken-pgrep/pgrep
+  chmod +x $TMP/broken-pgrep/pgrep
+  OUT=$(PATH=$TMP/broken-pgrep:$PATH zsh $SCRIPT list $WORK 2>&1)
+  check "list: 자식 프로세스를 조회하지 못하면 작업-확인-못함" contains "작업-확인-못함"
+  check "list: 그때 작업 중이라고 적지 않는다" not_contains "작업-프로세스-있음"
+  OUT=$(PATH=$TMP/broken-pgrep:$PATH zsh $SCRIPT close $WORK $key 2>&1)
+  check "close: 자식 프로세스를 조회하지 못하면 거부" contains "작업 프로세스가 있는지 확인하지 못함"
+  check "close: 그때 신호를 보내지 않는다" alive $pid
+  kill $pid 2>/dev/null
+}
+
 test_close_without_relaunch() {
   spawn_shell $WORK 'claude 300; :'; local shell=$REPLY
   local pid=$(claude_under $shell)
@@ -302,6 +409,14 @@ test_close_requires_folder() {
 
 test_list_filters_by_folder_and_prints_keys
 test_list_flags_child_process
+test_list_works_without_usr_sbin_in_path
+test_list_finds_korean_folder_without_utf8_locale
+test_list_stops_when_candidates_cannot_be_read
+test_list_is_quiet_about_ended_processes
+test_unreadable_process_info_is_an_error
+test_unreadable_cwd_is_reported
+test_list_reports_process_with_unreadable_name
+test_unreadable_children_are_not_taken_as_idle
 test_close_without_relaunch
 test_close_detects_relaunch_in_same_shell
 test_close_ignores_sibling_that_existed_before
